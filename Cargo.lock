@@ -2155,12 +2155,13 @@ checksum = "df94ce210e5bc13cb6651479fa48d14f601d9858cfe0467f43ae157023b938d3"
 
 [[package]]
 name = "paymerge-pdf"
-version = "7.2.0"
+version = "7.3.0"
 dependencies = [
  "chrono",
  "eframe",
  "egui_kittest",
  "flate2",
+ "getopts",
  "image",
  "pathdiff",
  "pdfium-render",

@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod cli;
 mod ui;
 
 fn main() {
@@ -39,6 +40,8 @@ fn main() {
             ),
             _ => Some("更新清理参数无效".to_owned()),
         }
+    } else if args.len() > 1 {
+        std::process::exit(cli::run(&args[1..]));
     } else {
         None
     };

@@ -14,6 +14,15 @@
 
 保留原有多页排布、A4 / 300 DPI / 10 mm 边距、等比缩放和自动命名。文件名为“姓名_组别_金额_票号后四位.pdf”，重名可覆盖、加序号或取消。票据在本地处理，不上传。
 
+## 命令行调用
+
+同一个 EXE 支持无界面调用。`inspect` 识别发票，`merge` 合并发票、购买记录和支付记录。两条命令均可独立运行。agent 可以直接启动子进程并读取 UTF-8 JSON。完整参数、返回字段和退出码见[命令行接口](docs/使用说明.md#命令行接口)。
+
+```powershell
+.\PayMerge-PDF.exe inspect --invoice "发票.pdf" | Out-String
+.\PayMerge-PDF.exe merge --invoice "发票.pdf" --purchase "购买记录.png" --payment "支付记录.jpg" --output "报销.pdf" | Out-String
+```
+
 ## 单文件与设置
 
 分发物和程序目录只需要一个 EXE。PDFium、中文字体、毛笔字标题字体和第三方许可均内嵌；运行时将 PDF 引擎校验并加载到用户缓存，配置保存在 `%LOCALAPPDATA%\PayMerge-PDF`。字体及许可在内存中读取，“设置 → 许可”可以查看许可全文。程序目录不需要配套的 DLL、升级器、许可文件或新的 `config.json`；更新暂存会在完成后清理。
@@ -42,5 +51,7 @@ cargo build --locked --target x86_64-pc-windows-gnullvm --examples
 固定 Rust 1.100.0、LLVM-MinGW 20261117 UCRT、目标 `x86_64-pc-windows-gnullvm`、eframe 0.37.0、pdfium-render 0.9.5、PDFium 8125；其余依赖见 `Cargo.lock`。发布启用优化、LTO 和符号剥离。`scripts/prepare_bundle.py` 在构建前压缩 PDFium、字体和许可，产物为 `dist/PayMerge-PDF-X.Y.Z-windows-x64/PayMerge-PDF.exe`。
 
 Windows 在项目映射目录运行 `scripts/test_windows.ps1` 和 `scripts/test_single_file.ps1 -Source local`。正式发布后可用 `-Source github` 验证实际下载、升级与回滚。脚本将用户数据及运行缓存隔离到项目 `.tmp`，并在结束时清理；无需安装 Windows 编译环境。`PAYMERGE_DATA_DIR` 用于测试隔离，正常运行无需设置。
+
+验证 agent 子进程调用时，在有 `requirements-validation.txt` 所列依赖的 Windows Python 环境执行 `python scripts/test_cli.py <EXE路径>`。脚本在临时目录生成合成票据，检查 JSON、退出码、截图顺序和覆盖行为。
 
 UI 通过 egui_kittest 离屏渲染检查。测试不使用 Computer Use 或系统鼠标键盘注入。真实票据、个人配置及开发缓存不入库。字体来源和子集记录见 `assets/font-source.json` 与 `assets/ink-font-source.json`。
