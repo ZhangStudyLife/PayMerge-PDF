@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+download_name="PayMerge-PDF-${TAG}-windows-x64.exe"
+download_url="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$download_name"
+
 if release=$(gh release view "$TAG" --json isDraft,targetCommitish); then
     if [[ $(jq -r .isDraft <<< "$release") == false ]]; then
         echo "$TAG is already published."
@@ -11,12 +14,16 @@ if release=$(gh release view "$TAG" --json isDraft,targetCommitish); then
         exit 1
     }
 else
-    git log -1 --format=%B > "$RUNNER_TEMP/notes.md"
+    {
+        printf '[下载 %s](%s)\n\n' "$download_name" "$download_url"
+        git log -1 --format=%B
+    } > "$RUNNER_TEMP/notes.md"
     gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "合票 $TAG" --notes-file "$RUNNER_TEMP/notes.md"
 fi
 
 exe=package/PayMerge-PDF.exe
-gh release upload "$TAG" "$exe" --clobber
+cp "$exe" "package/$download_name"
+gh release upload "$TAG" "package/$download_name" "$exe#应用内自动更新专用" --clobber
 id=$(gh release view "$TAG" --json databaseId --jq .databaseId)
 digest="sha256:$(sha256sum "$exe" | cut -d' ' -f1)"
 gh api "repos/$GITHUB_REPOSITORY/releases/$id" |

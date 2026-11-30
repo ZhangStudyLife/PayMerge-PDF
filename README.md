@@ -2,13 +2,13 @@
 
 发票、购买记录、支付记录，合成一份 A4 PDF。Rust 原生 Windows 程序，极简水墨界面，**只需一个 EXE**。
 
-[下载单文件版](https://github.com/ZhangStudyLife/PayMerge-PDF/releases/latest/download/PayMerge-PDF.exe) · [使用说明](docs/使用说明.md) · [7.2 测试报告](docs/7.2-测试报告.md)
+[下载 Windows 单文件版](https://github.com/ZhangStudyLife/PayMerge-PDF/releases/latest) · [使用说明](docs/使用说明.md) · [7.2 测试报告](docs/7.2-测试报告.md)
 
 ![合票](docs/previews/workspace-ready.png)
 
 ## 使用
 
-下载 `PayMerge-PDF.exe` 即可运行，无需安装 Python 或 Rust，也不需要旁置 DLL、升级器、字体、说明或许可文件。
+点击发布说明顶部的下载链接，运行文件名带版本号的 Windows x64 EXE 即可。下方命令示例中的 `PayMerge-PDF.exe` 请替换为实际文件名。
 
 在“设置”填写姓名、组别及保存位置。点击“添加”或拖入一份 PDF 与两张截图，截图按购买、支付的顺序添加。核对票号、金额，点击“合并 PDF”。缺失或冲突的关键字段需要补填并确认；图片型 PDF 通过人工填写完成输出，不包含 OCR。
 
