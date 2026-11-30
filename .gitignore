@@ -123,3 +123,4 @@ target/
 
 # Public UI previews contain synthetic data only
 !docs/previews/*.png
+!source/logo.png

@@ -32,6 +32,7 @@ def check_cli(exe, root):
     pdf.drawString(30, 700, "发票号码：00001234")
     pdf.drawString(30, 650, "小写：12.30")
     pdf.showPage()
+    pdf.drawString(30, 700, "Invoice page 2")
     pdf.showPage()
     pdf.save()
     Image.new("RGB", (24, 24), "red").save(root / "购买 图.png")
@@ -43,9 +44,9 @@ def check_cli(exe, root):
     assert data["amount"] == {"status": "recognized", "values": 1230}
     assert data["has_text"] and data["page_count"] == 2
     assert call(merge, 2)["error"]["code"] == "invalid_arguments"
-    named = ["--output-dir", ".", "--name", "张三", "--group", "A组"]
+    named = ["--output-dir", ".", "--name", "张三", "--student-id", "00260001"]
     merged = call(merge + named)
-    output = root / "张三_A组_12.30_1234.pdf"
+    output = root / "张三_00260001_12.30_1234.pdf"
     assert Path(merged["output"]) == output and merged["page_count"] == 2
     with closing(pypdfium2.PdfDocument(output)) as document:
         assert len(document) == 2
@@ -54,6 +55,27 @@ def check_cli(exe, root):
         left = image.getpixel((image.width // 4, image.height * 3 // 4))
         right = image.getpixel((image.width * 3 // 4, image.height * 3 // 4))
         assert left[0] > 240 and left[2] < 15 and right[2] > 240 and right[0] < 15
+
+    Image.new("RGB", (24, 24), "lime").save(root / "购买2.png")
+    Image.new("RGB", (24, 24), "yellow").save(root / "支付2.png")
+    multi = call(merge + ["--purchase", "购买2.png", "--payment", "支付2.png", "--output", "多单.pdf"])
+    with closing(pypdfium2.PdfDocument(multi["output"])) as document:
+        assert len(document) == multi["page_count"] == 2
+        result = document[1].render().to_pil().convert("RGB")
+        # At screen resolution the center scanline blends both halves.
+        upper = (0, 0, result.width, result.height // 2 - 1)
+        assert result.crop(upper).tobytes() == image.crop(upper).tobytes()
+        for x, y, expected in [(1, 5, (255, 0, 0)), (2, 5, (0, 255, 0)),
+                               (1, 7, (0, 0, 255)), (2, 7, (255, 255, 0))]:
+            pixel = result.getpixel((result.width * x // 3, result.height * y // 8))
+            assert max(abs(a - b) for a, b in zip(pixel, expected)) < 15, (pixel, expected)
+    for flag in ["--purchase", "--payment"]:
+        error = call(["merge", "--invoice", invoice, flag, "购买 图.png", "--output", "缺少记录.pdf"], 2)
+        assert error["error"]["code"] == "invalid_arguments"
+
+    legacy = call(merge + ["--output-dir", ".", "--name", "张三", "--group", "A组"])
+    assert Path(legacy["output"]).name == "张三_A组_12.30_1234.pdf"
+    assert call(merge + named + ["--group", "A组"], 2)["error"]["code"] == "invalid_arguments"
 
     explicit = ["--output", output.name]
     output.write_bytes(b"existing file")

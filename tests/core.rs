@@ -14,17 +14,15 @@ fn settings_migrate_to_private_storage_without_changing_relative_output_paths() 
     assert_eq!(std::fs::read_dir(&app).unwrap().count(), 0);
     assert!(!data.exists());
     std::fs::create_dir(app.join("输出")).unwrap();
-    let legacy = Config {
-        name: "测试者".into(),
-        group: "实验组".into(),
-        output_path_absolute: "missing-directory".into(),
-        output_path_relative: "输出".into(),
-    };
-    legacy.save(&app).unwrap();
+    std::fs::write(app.join("config.json"), r#"{"name":"测试者","group":"实验组","output_path_absolute":"missing-directory","output_path_relative":"输出"}"#).unwrap();
     let original = std::fs::read(app.join("config.json")).unwrap();
     let mut migrated = Config::load_migrated(&app, &data).unwrap();
+    assert!(migrated.student_id.is_empty() && !migrated.configured());
+    assert_eq!(migrated.name, "测试者");
+    assert!(data.join("config.json").is_file());
     assert_eq!(migrated.output_directory(&app).unwrap(), app.join("输出"));
     assert_eq!(std::fs::read(app.join("config.json")).unwrap(), original);
+    migrated.student_id = "00260001".into();
     migrated.name = "新姓名".into();
     migrated.save(&data).unwrap();
     assert_eq!(Config::load_migrated(&app, &data).unwrap().name, "新姓名");
@@ -59,8 +57,8 @@ fn money_is_exact_and_formats_existing_names() {
     assert_eq!(Money::parse("1.15"), Some(Money(115)));
     assert_eq!(Money::parse("1.005"), None);
     assert_eq!(
-        filename("测试", "A组", Money(10000), "00000000000000001234").unwrap(),
-        "测试_A组_100_1234.pdf"
+        filename("测试", "00260001", Money(10000), "00000000000000001234").unwrap(),
+        "测试_00260001_100_1234.pdf"
     );
     assert_eq!(Money(-125).to_string(), "-1.25");
 }
@@ -217,7 +215,7 @@ fn existing_config_relative_output_and_duplicate_names() {
     std::fs::create_dir(app.join("输出 空间")).unwrap();
     let mut config = Config {
         name: "测试者".into(),
-        group: "实验A组".into(),
+        student_id: "00260001".into(),
         ..Default::default()
     };
     config.set_output("输出 空间", app);
@@ -226,14 +224,14 @@ fn existing_config_relative_output_and_duplicate_names() {
     assert_eq!(loaded.name, "测试者");
     loaded.output_path_absolute = "不存在的绝对目录".into();
     assert_eq!(loaded.output_directory(app).unwrap(), app.join("输出 空间"));
-    let output = app.join("测试_A组_12.30_1234.pdf");
+    let output = app.join("测试_00260001_12.30_1234.pdf");
     std::fs::write(&output, b"original").unwrap();
     let first = numbered_path(&output);
-    assert_eq!(first.file_name().unwrap(), "测试_A组_12.30_1234_1.pdf");
+    assert_eq!(first.file_name().unwrap(), "测试_00260001_12.30_1234_1.pdf");
     std::fs::write(first, b"first").unwrap();
     assert_eq!(
         numbered_path(&output).file_name().unwrap(),
-        "测试_A组_12.30_1234_2.pdf"
+        "测试_00260001_12.30_1234_2.pdf"
     );
     loaded.output_path_relative = "also missing".into();
     assert!(loaded.output_directory(app).is_err());

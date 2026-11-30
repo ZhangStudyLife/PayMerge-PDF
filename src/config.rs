@@ -10,7 +10,7 @@ use std::{
 #[serde(default)]
 pub struct Config {
     pub name: String,
-    pub group: String,
+    pub student_id: String,
     pub output_path_absolute: String,
     pub output_path_relative: String,
 }
@@ -21,7 +21,7 @@ impl Config {
             return Self::load(data_dir);
         }
         let config = Self::load(app_dir)?;
-        if config.configured() {
+        if app_dir.join("config.json").is_file() {
             fs::create_dir_all(data_dir)?;
             config.save(data_dir)?;
         }
@@ -38,7 +38,7 @@ impl Config {
     }
 
     pub fn configured(&self) -> bool {
-        !self.name.is_empty() && !self.group.is_empty()
+        !self.name.is_empty() && !self.student_id.is_empty()
     }
 
     pub fn set_output(&mut self, output: &str, app_dir: &Path) {
@@ -60,8 +60,11 @@ impl Config {
     }
 
     pub fn save(&self, app_dir: &Path) -> Result<()> {
-        validate_personal(&self.name, "姓名")?;
-        validate_personal(&self.group, "组别")?;
+        for (value, label) in [(&self.name, "姓名"), (&self.student_id, "学号")] {
+            if !value.is_empty() {
+                validate_personal(value, label)?;
+            }
+        }
         let mut temp = tempfile::NamedTempFile::new_in(app_dir)?;
         temp.write_all(&serde_json::to_vec_pretty(self)?)?;
         temp.flush()?;

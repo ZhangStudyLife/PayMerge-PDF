@@ -145,14 +145,14 @@ impl Review {
     }
 }
 
-pub fn filename(name: &str, group: &str, amount: Money, number: &str) -> Result<String> {
+pub fn filename(name: &str, student_id: &str, amount: Money, number: &str) -> Result<String> {
     crate::config::validate_personal(name, "姓名")?;
-    crate::config::validate_personal(group, "组别")?;
+    crate::config::validate_personal(student_id, "学号")?;
     if number.len() < 4 || !number.bytes().all(|b| b.is_ascii_digit()) {
         return Err(message("发票号码无效"));
     }
     Ok(format!(
-        "{name}_{group}_{}_{}.pdf",
+        "{name}_{student_id}_{}_{}.pdf",
         amount.filename_value(),
         &number[number.len() - 4..]
     ))

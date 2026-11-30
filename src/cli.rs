@@ -2,7 +2,7 @@ use getopts::Options;
 use paymerge_pdf::{
     Error,
     extract::extract_invoice,
-    merge::merge_invoice,
+    merge::merge_records,
     model::{Review, filename},
 };
 use serde_json::json;
@@ -15,10 +15,11 @@ use std::{
 const HELP: &str = "PayMerge-PDF 命令行
   PayMerge-PDF.exe inspect --invoice FILE
   PayMerge-PDF.exe merge --invoice FILE --purchase IMG --payment IMG --output FILE
-  PayMerge-PDF.exe merge --invoice FILE --purchase IMG --payment IMG --output-dir DIR --name NAME --group GROUP
+  PayMerge-PDF.exe merge --invoice FILE --purchase IMG --payment IMG --output-dir DIR --name NAME --student-id ID
   PayMerge-PDF.exe <命令> --help
   PayMerge-PDF.exe --version
 
+--purchase 和 --payment 可分别重复，按给定顺序排版。
 成功时 stdout 返回 JSON，失败时 stderr 返回 JSON。退出码 0 成功、1 处理失败、2 参数错误。";
 
 struct CliError {
@@ -90,17 +91,18 @@ fn execute(args: &[OsString]) -> Result<(), CliError> {
     let mut options = Options::new();
     options.reqopt("", "invoice", "发票 PDF", "FILE");
     if command == "merge" {
-        options.reqopt("", "purchase", "购买记录图片（PNG/JPEG）", "IMG");
-        options.reqopt("", "payment", "支付记录图片（PNG/JPEG）", "IMG");
+        options.optmulti("", "purchase", "购买记录图片（至少一张，可重复）", "IMG");
+        options.optmulti("", "payment", "支付记录图片（至少一张，可重复）", "IMG");
         options.optopt("", "output", "指定输出文件", "FILE");
         options.optopt(
             "",
             "output-dir",
-            "按报销规则命名的输出目录（与 --name 和 --group 同用）",
+            "按报销规则命名的输出目录（与 --name 和 --student-id 同用）",
             "DIR",
         );
         options.optopt("", "name", "姓名", "NAME");
-        options.optopt("", "group", "组别", "GROUP");
+        options.optopt("", "student-id", "学号（保留前导零）", "ID");
+        options.optopt("", "group", "旧版命名参数，与 --student-id 互斥", "GROUP");
         options.optopt("", "number", "核对后的完整发票号码（8～20 位）", "NUMBER");
         options.optopt("", "amount", "核对后的金额（元，最多两位小数）", "AMOUNT");
         options.optflag("", "confirm", "已核对原件（票号或金额缺失、冲突时必需）");
@@ -127,17 +129,31 @@ fn execute(args: &[OsString]) -> Result<(), CliError> {
         println!("{}", json!(read_invoice()?));
         return Ok(());
     }
+    let purchases = opts.opt_strs("purchase");
+    let payments = opts.opt_strs("payment");
+    if purchases.is_empty() || payments.is_empty() {
+        return Err(CliError::usage(
+            "--purchase 和 --payment 各至少需要一张图片",
+        ));
+    }
     let output_file = opts.opt_str("output");
+    if opts.opt_present("student-id") && opts.opt_present("group") {
+        return Err(CliError::usage(
+            "--student-id 与旧参数 --group 只能指定一个",
+        ));
+    }
     let named_dir = match (
         opts.opt_str("output-dir"),
         opts.opt_str("name"),
-        opts.opt_str("group"),
+        opts.opt_str("student-id").or_else(|| opts.opt_str("group")),
     ) {
         (None, None, None) if output_file.is_some() => None,
-        (Some(dir), Some(name), Some(group)) if output_file.is_none() => Some((dir, name, group)),
+        (Some(dir), Some(name), Some(student_id)) if output_file.is_none() => {
+            Some((dir, name, student_id))
+        }
         _ => {
             return Err(CliError::usage(
-                "请选择 --output FILE，或同时指定 --output-dir DIR --name NAME --group GROUP",
+                "请选择 --output FILE，或同时指定 --output-dir DIR --name NAME --student-id ID",
             ));
         }
     };
@@ -153,8 +169,9 @@ fn execute(args: &[OsString]) -> Result<(), CliError> {
     let (number, amount) = review
         .validated(&data)
         .map_err(|e| CliError::new("review_required", e))?;
-    let output = if let Some((dir, name, group)) = named_dir {
-        Path::new(&dir).join(filename(&name, &group, amount, &number).map_err(CliError::usage)?)
+    let output = if let Some((dir, name, student_id)) = named_dir {
+        Path::new(&dir)
+            .join(filename(&name, &student_id, amount, &number).map_err(CliError::usage)?)
     } else {
         PathBuf::from(output_file.unwrap())
     };
@@ -166,19 +183,14 @@ fn execute(args: &[OsString]) -> Result<(), CliError> {
             format!("输出文件已存在：{}", output.display()),
         ));
     }
-    let pages = merge_invoice(
-        &invoice,
-        Path::new(&opts.opt_str("purchase").unwrap()),
-        Path::new(&opts.opt_str("payment").unwrap()),
-        &output,
-        overwrite,
-    )
-    .map_err(|e| match &e {
-        Error::Io(io) if io.kind() == io::ErrorKind::AlreadyExists => {
-            CliError::new("output_exists", e)
-        }
-        _ => CliError::new("merge_failed", e),
-    })?;
+    let pages = merge_records(&invoice, &purchases, &payments, &output, overwrite).map_err(
+        |e| match &e {
+            Error::Io(io) if io.kind() == io::ErrorKind::AlreadyExists => {
+                CliError::new("output_exists", e)
+            }
+            _ => CliError::new("merge_failed", e),
+        },
+    )?;
     println!("{}", json!({"output": output, "page_count": pages}));
     Ok(())
 }

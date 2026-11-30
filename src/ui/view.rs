@@ -20,26 +20,83 @@ fn brush_rule(ui: &mut egui::Ui) {
         .add(egui::Shape::line(points, egui::Stroke::new(0.8, LINE)));
 }
 
+fn material_card(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .fill(LIGHT)
+        .inner_margin(16)
+        .corner_radius(2)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.set_min_height(98.0);
+            content(ui);
+        });
+}
+
+fn file_label(ui: &mut egui::Ui, path: &Path) {
+    ui.add(egui::Label::new(path.file_name().unwrap_or_default().to_string_lossy()).truncate())
+        .on_hover_text(path.display().to_string());
+}
+
+fn record_card(ui: &mut egui::Ui, label: &str, files: &mut Vec<PathBuf>, enabled: bool) {
+    material_card(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!("{label}（{}）", files.len()))
+                    .color(MUTED)
+                    .size(12.0),
+            );
+            if ui.add_enabled(enabled, egui::Button::new("添加")).clicked()
+                && let Some(paths) = rfd::FileDialog::new()
+                    .set_title(format!("添加{label}"))
+                    .add_filter("截图", &["png", "jpg", "jpeg"])
+                    .pick_files()
+            {
+                files.extend(paths);
+            }
+        });
+        ui.add_space(8.0);
+        let mut remove = None;
+        for (i, path) in files.iter().enumerate() {
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(enabled, egui::Button::new("×").frame(false))
+                    .on_hover_text("移除这张截图")
+                    .clicked()
+                {
+                    remove = Some(i);
+                }
+                file_label(ui, path);
+            });
+        }
+        if let Some(i) = remove {
+            files.remove(i);
+        }
+    });
+}
+
 impl App {
     fn can_output(&self) -> bool {
         !self.merging
             && !self.extracting
-            && self.images.len() == 2
-            && self.config.configured()
+            && !self.purchases.is_empty()
+            && !self.payments.is_empty()
             && self
                 .data
                 .as_ref()
                 .is_some_and(|data| self.review.validated(data).is_ok())
     }
-    fn open_configuration(&mut self) {
+    pub(super) fn open_configuration(&mut self, mode: SettingsMode) {
         self.draft = self.config.clone();
         self.draft_output = self.config.output_path_absolute.clone();
-        self.show_config = true;
+        self.settings = Some(mode);
     }
     pub(super) fn panels(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(PAPER).inner_margin(30))
             .show(ui, |ui| {
+                if self.settings.is_some() {
+                    ui.disable();
+                }
                 egui::Panel::bottom("output")
                     .exact_size(82.0)
                     .resizable(false)
@@ -59,20 +116,16 @@ impl App {
                     ))
                     .color(ACCENT),
             );
-            let (seal, _) = ui.allocate_exact_size(egui::vec2(19.0, 24.0), egui::Sense::hover());
-            ui.painter().rect_stroke(
-                seal.shrink(1.0),
-                1.0,
-                egui::Stroke::new(1.1, SEAL),
-                egui::StrokeKind::Inside,
-            );
-            ui.painter().text(
-                seal.center(),
-                egui::Align2::CENTER_CENTER,
-                "合",
-                egui::FontId::proportional(12.0),
-                SEAL,
-            );
+            let logo = self.logo.get_or_insert_with(|| {
+                let pixels = logo_pixels();
+                let size = [pixels.width() as usize, pixels.height() as usize];
+                ui.ctx().load_texture(
+                    "合票",
+                    egui::ColorImage::from_rgba_unmultiplied(size, &pixels),
+                    egui::TextureOptions::LINEAR,
+                )
+            });
+            ui.image((logo.id(), egui::Vec2::splat(30.0)));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .add(
@@ -91,11 +144,18 @@ impl App {
                     )
                     .clicked()
                 {
-                    self.open_configuration();
+                    self.open_configuration(SettingsMode::Edit);
                 }
                 ui.hyperlink_to("给个 Star", paymerge_pdf::update::REPOSITORY_URL)
                     .on_hover_text("在 GitHub 仓库右上角点击 Star 支持合票");
-                ui.hyperlink_to("项目仓库", paymerge_pdf::update::REPOSITORY_URL);
+                if ui.button("Agent 自动合并").clicked() {
+                    match std::env::current_exe() {
+                        Ok(exe) => self.agent_prompt = Some(self.merge_prompt(&exe)),
+                        Err(error) => {
+                            self.set_status(format!("无法读取当前 EXE 路径：{error}"), true)
+                        }
+                    }
+                }
             });
         });
         ui.add_space(7.0);
@@ -121,7 +181,10 @@ impl App {
                     }
                     if ui
                         .add_enabled(
-                            !self.merging && (self.pdf.is_some() || !self.images.is_empty()),
+                            !self.merging
+                                && (self.pdf.is_some()
+                                    || !self.purchases.is_empty()
+                                    || !self.payments.is_empty()),
                             egui::Button::new("清空").frame(false),
                         )
                         .clicked()
@@ -135,45 +198,27 @@ impl App {
                 });
                 ui.add_space(12.0);
                 ui.columns(3, |columns| {
-                    let files = [
-                        self.pdf.as_deref(),
-                        self.images.first().map(PathBuf::as_path),
-                        self.images.get(1).map(PathBuf::as_path),
-                    ];
-                    for (index, label) in ["发票", "购买记录", "支付记录"].into_iter().enumerate()
-                    {
-                        let ui = &mut columns[index];
-                        egui::Frame::new()
-                            .fill(LIGHT)
-                            .inner_margin(16)
-                            .corner_radius(2)
-                            .show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
-                                ui.set_min_height(98.0);
-                                ui.label(RichText::new(label).color(MUTED).size(12.0));
-                                ui.add_space(17.0);
-                                if let Some(path) = files[index] {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(
-                                                path.file_name()
-                                                    .unwrap_or_default()
-                                                    .to_string_lossy(),
-                                            )
-                                            .size(14.0),
-                                        )
-                                        .truncate(),
-                                    )
-                                    .on_hover_text(path.display().to_string());
-                                } else {
-                                    ui.label(
-                                        RichText::new("—")
-                                            .size(24.0)
-                                            .color(Color32::from_rgb(186, 181, 170)),
-                                    );
-                                }
-                            });
-                    }
+                    material_card(&mut columns[0], |ui| {
+                        ui.label(RichText::new("发票").color(MUTED).size(12.0));
+                        ui.add_space(17.0);
+                        if let Some(path) = &self.pdf {
+                            file_label(ui, path);
+                        } else {
+                            ui.label("—");
+                        }
+                    });
+                    record_card(
+                        &mut columns[1],
+                        "购买记录",
+                        &mut self.purchases,
+                        !self.merging,
+                    );
+                    record_card(
+                        &mut columns[2],
+                        "支付记录",
+                        &mut self.payments,
+                        !self.merging,
+                    );
                 });
                 ui.add_space(26.0);
                 let enabled = self.data.is_some() && !self.extracting && !self.merging;
@@ -233,6 +278,62 @@ impl App {
                 }
             });
     }
+    pub(super) fn merge_prompt(&self, exe: &Path) -> String {
+        let folder = self.config.output_directory(&self.app_dir).ok();
+        let value = |s: &str, placeholder: &str| {
+            if s.is_empty() {
+                placeholder.to_owned()
+            } else {
+                s.to_owned()
+            }
+        };
+        let name = value(&self.config.name, "<姓名>");
+        let student_id = value(&self.config.student_id, "<学号>");
+        let output = folder.map_or_else(|| "<输出目录>".to_owned(), |p| p.display().to_string());
+        format!(
+            "请用以下 EXE 在本机合并报销材料，按参数列表启动子进程：\n{}\n\n\
+             按发票匹配购买和支付截图。缺少目录、姓名或学号时问我，匹配不确定时请我核对。\n\
+             逐张运行以下命令，将占位符替换为实际值：\n\
+             inspect --invoice \"<发票.pdf>\"\n\
+             merge --invoice \"<发票.pdf>\" --purchase \"<购买截图>\" --payment \"<支付截图>\" --output-dir \"{output}\" --name \"{name}\" --student-id \"{student_id}\"\n\n\
+             多张截图就重复对应参数。票号或金额缺失、有冲突时让我核对，再用 --number、--amount（元）和 --confirm 补齐。读取 UTF-8 JSON，汇总生成的 PDF 路径和待处理项。",
+            exe.display()
+        )
+    }
+
+    pub(super) fn agent_dialog(&mut self, ctx: &egui::Context) {
+        let Some(prompt) = &self.agent_prompt else {
+            return;
+        };
+        let modal = egui::Modal::new(egui::Id::unique("agent_merge")).show(ctx, |ui| {
+            ui.set_width(460.0);
+            ui.heading("Agent 自动合并");
+            ui.label("复制后粘贴给能访问本机文件的 Agent，并告诉它材料所在目录。");
+            ui.separator();
+            egui::ScrollArea::vertical()
+                .max_height(270.0)
+                .show(ui, |ui| {
+                    ui.add(egui::Label::new(prompt.as_str()).wrap().selectable(true));
+                });
+            ui.separator();
+            ui.horizontal(|ui| {
+                let copy = ui.button("复制提示词").clicked();
+                if ui.button("关闭").clicked() {
+                    ui.close();
+                }
+                copy
+            })
+            .inner
+        });
+        if modal.inner {
+            ctx.copy_text(prompt.clone());
+            self.set_status("提示词已复制", false);
+        }
+        if modal.inner || modal.should_close() {
+            self.agent_prompt = None;
+        }
+    }
+
     fn output_bar(&mut self, ui: &mut egui::Ui) {
         brush_rule(ui);
         ui.add_space(11.0);
@@ -247,7 +348,8 @@ impl App {
                         .as_ref()
                         .and_then(|data| self.review.validated(data).ok())
                         .and_then(|(number, amount)| {
-                            filename(&self.config.name, &self.config.group, amount, &number).ok()
+                            filename(&self.config.name, &self.config.student_id, amount, &number)
+                                .ok()
                         });
                     if let Some(preview) = preview {
                         ui.add(egui::Label::new(RichText::new(preview).size(12.0)).truncate());

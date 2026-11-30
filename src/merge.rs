@@ -62,7 +62,80 @@ pub fn output_page_count(invoice_pages: usize) -> usize {
     invoice_pages / 2 + 1
 }
 
-/// The final invoice page shares its A4 sheet with the two screenshots, as in v6.1.
+fn draw_records(canvas: &mut RgbImage, paths: &[&Path]) -> Result<()> {
+    let top = MARGIN + HALF_HEIGHT;
+    let height = HALF_HEIGHT - GAP;
+    if let [buy, pay] = paths {
+        let quarter = CONTENT_WIDTH / 2;
+        for (path, x) in [(buy, MARGIN), (pay, MARGIN + quarter + GAP / 2)] {
+            centered(
+                canvas,
+                &white_rgb(image::open(path)?),
+                x,
+                top,
+                quarter - GAP / 2,
+                height,
+            );
+        }
+        return Ok(());
+    }
+
+    let sizes = paths
+        .iter()
+        .map(image::image_dimensions)
+        .collect::<image::ImageResult<Vec<_>>>()?;
+    let width_at = |(w, h): (u32, u32), row_height: u32| {
+        (u64::from(w) * u64::from(row_height) / u64::from(h.max(1)))
+            .clamp(1, u64::from(CONTENT_WIDTH)) as u32
+    };
+    // Greedy wrapping preserves input order. Taller rows can only need more space.
+    let pack = |row_height: u32| {
+        let mut rows = Vec::new();
+        let mut first = 0;
+        let mut width = 0;
+        for (i, size) in sizes.iter().enumerate() {
+            let next = width_at(*size, row_height);
+            if width > 0 && width + GAP + next > CONTENT_WIDTH {
+                rows.push((first..i, width));
+                first = i;
+                width = 0;
+            }
+            if width > 0 {
+                width += GAP;
+            }
+            width += next;
+        }
+        rows.push((first..sizes.len(), width));
+        rows
+    };
+    let mut low = 0;
+    let mut high = height;
+    while low < high {
+        let mid = (low + high).div_ceil(2);
+        if pack(mid).len() <= ((height + GAP) / (mid + GAP)) as usize {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    if low == 0 {
+        return Err(message("截图过多，无法排入 A4 下半页"));
+    }
+    let rows = pack(low);
+    let total = rows.len() as u32 * (low + GAP) - GAP;
+    let mut y = top + (height - total) / 2;
+    for (indices, width) in rows {
+        let mut x = MARGIN + (CONTENT_WIDTH - width) / 2;
+        for i in indices {
+            let w = width_at(sizes[i], low);
+            centered(canvas, &white_rgb(image::open(paths[i])?), x, y, w, low);
+            x += w + GAP;
+        }
+        y += low + GAP;
+    }
+    Ok(())
+}
+
 pub fn merge_invoice(
     invoice: &Path,
     purchase: &Path,
@@ -70,8 +143,26 @@ pub fn merge_invoice(
     output: &Path,
     overwrite: bool,
 ) -> Result<usize> {
+    merge_records(invoice, &[purchase], &[payment], output, overwrite)
+}
+
+pub fn merge_records<P: AsRef<Path>>(
+    invoice: &Path,
+    purchases: &[P],
+    payments: &[P],
+    output: &Path,
+    overwrite: bool,
+) -> Result<usize> {
+    if purchases.is_empty() || payments.is_empty() {
+        return Err(message("购买记录和支付记录各至少需要一张图片"));
+    }
+    let records: Vec<_> = purchases
+        .iter()
+        .chain(payments)
+        .map(AsRef::as_ref)
+        .collect();
     if let Ok(destination) = output.canonicalize() {
-        for input in [invoice, purchase, payment] {
+        for input in std::iter::once(invoice).chain(records.iter().copied()) {
             if input.canonicalize().ok().as_ref() == Some(&destination) {
                 return Err(message("输出文件与输入文件相同，请选择其他输出目录"));
             }
@@ -87,8 +178,6 @@ pub fn merge_invoice(
     if count == 0 {
         return Err(message("PDF 没有页面"));
     }
-    let buy = white_rgb(image::open(purchase)?);
-    let pay = white_rgb(image::open(payment)?);
     let mut document = engine.create_new_pdf()?;
     let mut index = 0;
     let mut created = 0;
@@ -112,23 +201,7 @@ pub fn merge_invoice(
         );
         index += 1;
         if final_sheet {
-            let quarter = CONTENT_WIDTH / 2;
-            centered(
-                &mut canvas,
-                &buy,
-                MARGIN,
-                MARGIN + HALF_HEIGHT,
-                quarter - GAP / 2,
-                HALF_HEIGHT - GAP,
-            );
-            centered(
-                &mut canvas,
-                &pay,
-                MARGIN + quarter + GAP / 2,
-                MARGIN + HALF_HEIGHT,
-                quarter - GAP / 2,
-                HALF_HEIGHT - GAP,
-            );
+            draw_records(&mut canvas, &records)?;
         } else if index < count - 1 {
             centered(
                 &mut canvas,

@@ -4,11 +4,10 @@ use paymerge_pdf::model::Recognition;
 use paymerge_pdf::{
     config::{Config, numbered_path, validate_personal},
     extract::extract_invoice,
-    merge::merge_invoice,
+    merge::merge_records,
     model::{InvoiceData, Review, filename},
 };
 use std::{
-    collections::VecDeque,
     path::{Path, PathBuf},
     sync::mpsc,
     thread,
@@ -26,8 +25,8 @@ enum Work {
     Extract(PathBuf, u64),
     Merge {
         invoice: PathBuf,
-        buy: PathBuf,
-        pay: PathBuf,
+        buy: Vec<PathBuf>,
+        pay: Vec<PathBuf>,
         output: PathBuf,
         overwrite: bool,
     },
@@ -38,6 +37,15 @@ enum Completed {
     Merge(PathBuf, paymerge_pdf::Result<usize>),
 }
 
+fn logo_pixels() -> image::RgbaImage {
+    image::load_from_memory_with_format(
+        include_bytes!("../source/icon.ico"),
+        image::ImageFormat::Ico,
+    )
+    .expect("embedded PayMerge icon")
+    .into_rgba8()
+}
+
 pub fn run(startup_status: Option<String>) -> eframe::Result {
     let app_dir = std::env::current_exe()
         .ok()
@@ -45,20 +53,15 @@ pub fn run(startup_status: Option<String>) -> eframe::Result {
         .unwrap_or_else(|| PathBuf::from("."));
     let data_dir = paymerge_pdf::bundle::user_data_dir()
         .map_err(|error| eframe::Error::AppCreation(Box::new(error)))?;
-    let mut viewport = egui::ViewportBuilder::default()
+    let logo = logo_pixels();
+    let viewport = egui::ViewportBuilder::default()
         .with_inner_size([860.0, 650.0])
-        .with_min_inner_size([760.0, 590.0]);
-    if let Ok(icon) = image::load_from_memory_with_format(
-        include_bytes!("../source/icon.ico"),
-        image::ImageFormat::Ico,
-    ) {
-        let rgba = icon.into_rgba8();
-        viewport = viewport.with_icon(egui::IconData {
-            width: rgba.width(),
-            height: rgba.height(),
-            rgba: rgba.into_raw(),
+        .with_min_inner_size([760.0, 590.0])
+        .with_icon(egui::IconData {
+            width: logo.width(),
+            height: logo.height(),
+            rgba: logo.into_raw(),
         });
-    }
     let options = eframe::NativeOptions {
         viewport,
         renderer: eframe::Renderer::Glow,
@@ -78,16 +81,25 @@ pub fn run(startup_status: Option<String>) -> eframe::Result {
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsMode {
+    Edit,
+    Export,
+}
+
 struct App {
+    logo: Option<egui::TextureHandle>,
     app_dir: PathBuf,
     data_dir: PathBuf,
     show_notices: bool,
     config: Config,
     draft: Config,
     draft_output: String,
-    show_config: bool,
+    settings: Option<SettingsMode>,
+    agent_prompt: Option<String>,
     pdf: Option<PathBuf>,
-    images: Vec<PathBuf>,
+    purchases: Vec<PathBuf>,
+    payments: Vec<PathBuf>,
     data: Option<InvoiceData>,
     review: Review,
     generation: u64,
@@ -123,7 +135,7 @@ impl App {
                         output,
                         overwrite,
                     } => {
-                        let result = merge_invoice(&invoice, &buy, &pay, &output, overwrite);
+                        let result = merge_records(&invoice, &buy, &pay, &output, overwrite);
                         Completed::Merge(output, result)
                     }
                 };
@@ -138,15 +150,18 @@ impl App {
             Err(error) => (Config::default(), error.to_string(), true),
         };
         Self {
+            logo: None,
             draft: config.clone(),
             draft_output: config.output_path_absolute.clone(),
-            show_config: !config.configured(),
+            settings: None,
+            agent_prompt: None,
             app_dir,
             data_dir,
             show_notices: false,
             config,
             pdf: None,
-            images: Vec::new(),
+            purchases: Vec::new(),
+            payments: Vec::new(),
             data: None,
             review: Review::default(),
             generation: 0,
@@ -167,7 +182,8 @@ impl App {
 
     fn clear(&mut self) {
         self.pdf = None;
-        self.images.clear();
+        self.purchases.clear();
+        self.payments.clear();
         self.data = None;
         self.review = Review::default();
         self.generation += 1;
@@ -175,8 +191,7 @@ impl App {
     }
 
     fn add_files(&mut self, files: impl IntoIterator<Item = PathBuf>) {
-        let mut queue: VecDeque<_> = files.into_iter().collect();
-        while let Some(path) = queue.pop_front() {
+        for path in files {
             if !path.is_file() {
                 self.set_status("所选文件不存在或无法读取", true);
                 continue;
@@ -192,16 +207,15 @@ impl App {
                 }
                 self.set_pdf(path);
             } else if ["jpg", "jpeg", "png"].contains(&extension.as_str()) {
-                if self.images.len() == 2 {
-                    if !ask(
-                        "替换图片",
-                        "已有两张图片，是否替换最早添加的一张？\n替换后请核对购买、支付记录的顺序。",
-                    ) {
-                        continue;
-                    }
-                    self.images.remove(0);
+                let name = path.file_stem().unwrap_or_default().to_string_lossy();
+                if name.contains("支付记录") {
+                    self.payments.push(path);
+                } else if name.contains("购买记录") || self.purchases.len() <= self.payments.len()
+                {
+                    self.purchases.push(path);
+                } else {
+                    self.payments.push(path);
                 }
-                self.images.push(path);
             } else {
                 self.set_status("支持 PDF、JPG、JPEG 和 PNG 文件", true);
             }
@@ -260,6 +274,10 @@ impl App {
     }
 
     fn output(&mut self) {
+        if !self.config.configured() {
+            self.open_configuration(SettingsMode::Export);
+            return;
+        }
         let result = (|| -> paymerge_pdf::Result<(PathBuf, bool)> {
             let data = self
                 .data
@@ -268,7 +286,7 @@ impl App {
             let (number, amount) = self.review.validated(data)?;
             let output = self.config.output_directory(&self.app_dir)?.join(filename(
                 &self.config.name,
-                &self.config.group,
+                &self.config.student_id,
                 amount,
                 &number,
             )?);
@@ -295,15 +313,15 @@ impl App {
                 let Some(invoice) = self.pdf.clone() else {
                     return;
                 };
-                if self.images.len() != 2 {
+                if self.purchases.is_empty() || self.payments.is_empty() {
                     return;
                 }
                 self.merging = true;
                 self.set_status("正在合并 PDF…", false);
                 let _ = self.sender.send(Work::Merge {
                     invoice,
-                    buy: self.images[0].clone(),
-                    pay: self.images[1].clone(),
+                    buy: self.purchases.clone(),
+                    pay: self.payments.clone(),
                     output,
                     overwrite,
                 });
@@ -313,9 +331,7 @@ impl App {
     }
 
     fn configuration(&mut self, context: &egui::Context) {
-        if !self.show_config {
-            return;
-        }
+        let Some(mode) = self.settings else { return };
         let mut open = true;
         let mut save = false;
         let mut cancel = false;
@@ -328,7 +344,11 @@ impl App {
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .default_width(440.0)
             .show(context, |ui| {
-                ui.heading("设置");
+                ui.heading(if mode == SettingsMode::Export {
+                    "填写导出信息"
+                } else {
+                    "设置"
+                });
                 ui.add_space(14.0);
                 ui.columns(2, |columns| {
                     let name = columns[0].label(RichText::new("姓名").size(12.0).color(MUTED));
@@ -339,14 +359,15 @@ impl App {
                                 .margin(egui::vec2(9.0, 8.0)),
                         )
                         .labelled_by(name.id);
-                    let group = columns[1].label(RichText::new("组别").size(12.0).color(MUTED));
+                    let student_id =
+                        columns[1].label(RichText::new("学号").size(12.0).color(MUTED));
                     columns[1]
                         .add(
-                            egui::TextEdit::singleline(&mut self.draft.group)
+                            egui::TextEdit::singleline(&mut self.draft.student_id)
                                 .desired_width(f32::INFINITY)
                                 .margin(egui::vec2(9.0, 8.0)),
                         )
-                        .labelled_by(group.id);
+                        .labelled_by(student_id.id);
                 });
                 ui.add_space(8.0);
                 let output = ui.label(RichText::new("保存位置").size(12.0).color(MUTED));
@@ -370,7 +391,12 @@ impl App {
                     save = ui
                         .add(
                             egui::Button::new(
-                                RichText::new("保存").color(Color32::from_rgb(248, 246, 240)),
+                                RichText::new(if mode == SettingsMode::Export {
+                                    "保存并合并"
+                                } else {
+                                    "保存"
+                                })
+                                .color(Color32::from_rgb(248, 246, 240)),
                             )
                             .fill(ACCENT)
                             .min_size(egui::vec2(86.0, 35.0)),
@@ -391,14 +417,14 @@ impl App {
                 });
             });
         if !open || cancel {
-            self.show_config = false;
+            self.settings = None;
         }
         if save {
             let result = (|| -> paymerge_pdf::Result<()> {
                 self.draft.name = self.draft.name.trim().to_owned();
-                self.draft.group = self.draft.group.trim().to_owned();
+                self.draft.student_id = self.draft.student_id.trim().to_owned();
                 validate_personal(&self.draft.name, "姓名")?;
-                validate_personal(&self.draft.group, "组别")?;
+                validate_personal(&self.draft.student_id, "学号")?;
                 self.draft
                     .set_output(self.draft_output.trim(), &self.app_dir);
                 if !self.draft.output_path_absolute.is_empty()
@@ -416,8 +442,11 @@ impl App {
             match result {
                 Ok(()) => {
                     self.config = self.draft.clone();
-                    self.show_config = false;
+                    self.settings = None;
                     self.set_status("配置已保存", false);
+                    if mode == SettingsMode::Export {
+                        self.output();
+                    }
                 }
                 Err(error) => self.set_status(error.to_string(), true),
             }
@@ -436,7 +465,7 @@ impl eframe::App for App {
         if self.merging && context.input(|input| input.viewport().close_requested()) {
             context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
-        if !self.merging && !self.show_config {
+        if !self.merging && self.settings.is_none() && self.agent_prompt.is_none() {
             let files = context.input(|input| {
                 input
                     .raw
@@ -451,9 +480,13 @@ impl eframe::App for App {
         }
         self.panels(ui);
         self.configuration(&context);
+        self.agent_dialog(&context);
         view::notices_window(&context, &mut self.show_notices);
-        let pending =
-            self.pdf.is_some() || !self.images.is_empty() || self.extracting || self.merging;
+        let pending = self.pdf.is_some()
+            || !self.purchases.is_empty()
+            || !self.payments.is_empty()
+            || self.extracting
+            || self.merging;
         if self.updates.dialog(pending) {
             context.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -513,18 +546,18 @@ mod tests {
     }
 
     #[test]
-    fn first_configuration_and_reload_use_existing_json_keys() {
+    fn startup_opens_workspace_and_reloads_saved_identity() {
         let directory = tempfile::tempdir().unwrap();
         let (first, _, _) = app(directory.path());
-        assert!(first.show_config && !first.config.configured());
+        assert!(first.settings.is_none() && !first.config.configured());
         let config = Config {
             name: "测试者".into(),
-            group: "测试组".into(),
+            student_id: "00260001".into(),
             ..Default::default()
         };
         config.save(directory.path()).unwrap();
         let (second, _, _) = app(directory.path());
-        assert!(!second.show_config);
+        assert!(second.settings.is_none());
         assert_eq!(second.config.name, "测试者");
     }
 
@@ -538,7 +571,8 @@ mod tests {
             std::fs::write(path, b"fixture").unwrap();
         }
         app.add_files(paths.clone());
-        assert_eq!(app.images, paths[1..]);
+        assert_eq!(app.purchases, paths[1..2]);
+        assert_eq!(app.payments, paths[2..]);
         assert!(matches!(work.recv().unwrap(), Work::Extract(_, 1)));
         app.review.number = "12345678".into();
         app.review.amount = "999".into();
@@ -553,7 +587,12 @@ mod tests {
         );
         assert!(matches!(work.recv().unwrap(), Work::Extract(_, 2)));
         app.clear();
-        assert!(app.pdf.is_none() && app.images.is_empty() && !app.extracting);
+        assert!(
+            app.pdf.is_none()
+                && app.purchases.is_empty()
+                && app.payments.is_empty()
+                && !app.extracting
+        );
     }
 
     #[test]
@@ -583,17 +622,23 @@ mod tests {
         let (mut app, work, done) = app(directory.path());
         app.config = Config {
             name: "测试者".into(),
-            group: "测试组".into(),
+            student_id: "00260001".into(),
             ..Default::default()
         };
         app.pdf = Some(directory.path().join("invoice.pdf"));
-        app.images = vec![
+        app.purchases = vec![
             directory.path().join("buy.png"),
-            directory.path().join("pay.png"),
+            directory.path().join("buy2.png"),
         ];
+        app.payments = vec![directory.path().join("pay.png")];
         app.data = Some(invoice());
         app.review = Review::from_invoice(app.data.as_ref().unwrap());
         app.review.amount = "23.45".into();
+        app.config.student_id.clear();
+        app.output();
+        assert!(app.settings == Some(SettingsMode::Export) && work.try_recv().is_err());
+        app.settings = None;
+        app.config.student_id = "00260001".into();
         app.output();
         match work.recv().unwrap() {
             Work::Merge {
@@ -603,8 +648,11 @@ mod tests {
                 overwrite,
                 ..
             } => {
-                assert!(buy.ends_with("buy.png") && pay.ends_with("pay.png") && !overwrite);
-                assert_eq!(output.file_name().unwrap(), "测试者_测试组_23.45_1234.pdf");
+                assert!(buy == app.purchases && pay == app.payments && !overwrite);
+                assert_eq!(
+                    output.file_name().unwrap(),
+                    "测试者_00260001_23.45_1234.pdf"
+                );
                 done.send(Completed::Merge(
                     output,
                     Err(paymerge_pdf::message("文件被占用")),
@@ -614,8 +662,83 @@ mod tests {
             _ => panic!("expected merge request"),
         }
         app.completed();
-        assert!(app.pdf.is_some() && app.images.len() == 2 && app.error && !app.merging);
+        assert!(
+            app.pdf.is_some()
+                && app.purchases.len() == 2
+                && app.payments.len() == 1
+                && app.error
+                && !app.merging
+        );
         assert_eq!(app.review.amount, "23.45");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn first_export_collects_identity_and_resumes_merge() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, work, _) = app(directory.path());
+        app.pdf = Some(directory.path().join("invoice.pdf"));
+        app.purchases.push(directory.path().join("buy.png"));
+        app.payments.push(directory.path().join("pay.png"));
+        app.data = Some(invoice());
+        app.review = Review::from_invoice(app.data.as_ref().unwrap());
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(760.0, 590.0))
+            .with_context_setup(view::configure_context)
+            .build_ui_state(
+                |ui, app: &mut App| {
+                    app.panels(ui);
+                    app.configuration(ui.ctx());
+                },
+                app,
+            );
+        harness.get_by_label("合并 PDF").click();
+        harness.run();
+        assert!(harness.state().settings == Some(SettingsMode::Export));
+        harness.state_mut().draft.name = "张三".into();
+        harness.state_mut().draft.student_id = "00260001".into();
+        harness.get_by_label("保存并合并").click();
+        harness.run();
+        assert!(
+            matches!(work.try_recv(), Ok(Work::Merge {output, ..}) if output.ends_with("张三_00260001_12.30_1234.pdf"))
+        );
+        assert_eq!(
+            Config::load(&harness.state().data_dir).unwrap().student_id,
+            "00260001"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn agent_dialog_copies_the_displayed_prompt() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let directory = tempfile::tempdir().unwrap();
+        let (app, _, _) = app(directory.path());
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(760.0, 590.0))
+            .with_context_setup(view::configure_context)
+            .build_ui_state(
+                |ui, app: &mut App| {
+                    app.panels(ui);
+                    app.agent_dialog(ui.ctx());
+                },
+                app,
+            );
+        harness.get_by_label("Agent 自动合并").click();
+        harness.run();
+        let prompt = harness.state().agent_prompt.clone().unwrap();
+        assert!(prompt.contains(std::env::current_exe().unwrap().to_str().unwrap()));
+        assert!(prompt.contains("--student-id \"<学号>\"") && prompt.contains("inspect --invoice"));
+        harness.get_by_label("复制提示词").click();
+        let mut copied = false;
+        for _ in 0..6 {
+            harness.step();
+            copied |= harness.output().platform_output.commands.iter().any(
+                |command| matches!(command, egui::OutputCommand::CopyText(text) if text == &prompt),
+            );
+        }
+        assert!(copied && harness.state().agent_prompt.is_none());
     }
 
     #[test]
@@ -627,7 +750,7 @@ mod tests {
             directory.path().to_owned(),
             directory.path().join("settings"),
         );
-        app.show_config = false;
+        app.settings = None;
         for state in 0..3 {
             let mut data = invoice();
             if state == 1 {
@@ -683,7 +806,7 @@ mod tests {
             );
             app.config = Config {
                 name: "示例使用者".into(),
-                group: "实验组A".into(),
+                student_id: "00260002".into(),
                 ..Default::default()
             };
             app.config.set_output(
@@ -692,14 +815,12 @@ mod tests {
             );
             app.draft = app.config.clone();
             app.draft_output = "报销材料".into();
-            app.show_config = settings;
+            app.settings = settings.then_some(SettingsMode::Edit);
             app.updates.notice = "已是最新公开版本".into();
             if ready {
                 app.pdf = Some(PathBuf::from("电子发票_示例.pdf"));
-                app.images = vec![
-                    PathBuf::from("购买记录_示例.png"),
-                    PathBuf::from("支付记录_示例.png"),
-                ];
+                app.purchases = vec![PathBuf::from("购买记录_示例.png")];
+                app.payments = vec![PathBuf::from("支付记录_示例.png")];
                 app.data = Some(invoice());
                 app.review = Review::from_invoice(app.data.as_ref().unwrap());
                 app.status = "".into();
