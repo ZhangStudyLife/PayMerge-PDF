@@ -1,28 +1,67 @@
-name: Windows build and release
+name: Windows CI
 
 on:
   pull_request:
     branches: [main]
   push:
     branches: [main]
-  workflow_dispatch:
+  workflow_call:
+    inputs:
+      include-sbom:
+        type: boolean
+        default: false
+    outputs:
+      version:
+        value: ${{ jobs.build.outputs.version }}
+      artifact-id:
+        value: ${{ jobs.build.outputs.artifact-id }}
 
 permissions:
   contents: read
 
 jobs:
   build:
+    name: Linux checks and Windows build
     runs-on: ubuntu-24.04
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
     outputs:
       version: ${{ steps.package.outputs.version }}
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Restore verified downloads
+        id: downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/downloads
+          key: paymerge-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'scripts/setup.sh', 'scripts/env.sh') }}
       - run: bash scripts/setup.sh
+      - name: Save verified downloads
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.downloads.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/downloads
+          key: ${{ steps.downloads.outputs.cache-primary-key }}
+      - name: Use the project toolchain for the Cargo cache
+        run: |
+          source scripts/env.sh
+          printf 'CARGO_HOME=%s\nRUSTUP_HOME=%s\nCARGO_TARGET_DIR=%s\n' \
+            "$CARGO_HOME" "$RUSTUP_HOME" "$CARGO_TARGET_DIR" >> "$GITHUB_ENV"
+          printf '%s\n' "$CARGO_HOME/bin" "$PAYMERGE_ROOT/.tools/llvm-mingw/bin" >> "$GITHUB_PATH"
+      - name: Restore Cargo dependencies and compilation results
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: . -> target
+          shared-key: paymerge-windows-x64
+          key: ${{ hashFiles('rust-toolchain.toml', 'scripts/env.sh', 'scripts/setup.sh', 'scripts/check.sh', 'scripts/build.sh', 'scripts/build-windows-tests.sh') }}
+          cache-bin: false
+          cache-workspace-crates: true
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - run: bash scripts/check.sh
-        env:
-          CARGO_PROFILE_DEV_DEBUG: "0"
-          CARGO_INCREMENTAL: "0"
       - id: package
         run: |
           bash scripts/build.sh
@@ -33,35 +72,41 @@ jobs:
           name: PayMerge-PDF-windows-x64
           path: dist/PayMerge-PDF-${{ steps.package.outputs.version }}-windows-x64/PayMerge-PDF.exe
           if-no-files-found: error
+      - name: Build the Windows desktop test executable
+        run: |
+          bash scripts/build-windows-tests.sh --bin paymerge-pdf --features desktop
+          test_exe=$(jq -esr '
+            [.[] | select(.reason == "compiler-artifact" and .profile.test and
+              .target.name == "paymerge-pdf" and (.target.kind | index("bin")) and .executable)
+              | .executable] |
+            if length == 1 then .[0] else error("expected one desktop test executable") end
+          ' .cache/windows-tests-artifacts.jsonl)
+          cp -- "$test_exe" "$RUNNER_TEMP/PayMerge-PDF-ui-tests.exe"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: PayMerge-PDF-windows-ui-tests
+          path: ${{ runner.temp }}/PayMerge-PDF-ui-tests.exe
+          if-no-files-found: error
+      - name: Generate and validate the release SBOM
+        if: inputs.include-sbom
+        env:
+          VERSION: ${{ steps.package.outputs.version }}
+        run: bash scripts/supply-chain.sh sbom "$RUNNER_TEMP/PayMerge-PDF-v$VERSION-windows-x64.cdx.json"
+      - uses: actions/upload-artifact@v7
+        if: inputs.include-sbom
+        with:
+          name: PayMerge-PDF-SBOM
+          path: ${{ runner.temp }}/PayMerge-PDF-v${{ steps.package.outputs.version }}-windows-x64.cdx.json
+          if-no-files-found: error
 
-  test:
+  cli:
+    name: Windows CLI
     needs: build
     runs-on: windows-2025
-    permissions:
-      actions: read
-      contents: read
-    outputs:
-      publish: ${{ steps.plan.outputs.publish }}
-      release-artifact: ${{ steps.plan.outputs.artifact }}
     steps:
       - uses: actions/checkout@v7
-      - name: Select the artifact for a new release
-        id: plan
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: v${{ needs.build.outputs.version }}
-          SIGNPATH_ENABLED: ${{ vars.SIGNPATH_ENABLED }}
-        run: |
-          $tags = gh api --paginate "repos/$env:GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft == false) | .tag_name'
-          if ($LASTEXITCODE -ne 0) { throw 'Unable to check published releases' }
-          if ($tags -contains $env:TAG) { return }
-          'publish=true' >> $env:GITHUB_OUTPUT
-          if ($env:SIGNPATH_ENABLED -eq 'true') {
-            'artifact=PayMerge-PDF-signed' >> $env:GITHUB_OUTPUT
-          } else {
-            'artifact=PayMerge-PDF-windows-x64' >> $env:GITHUB_OUTPUT
-          }
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           name: PayMerge-PDF-windows-x64
@@ -78,53 +123,30 @@ jobs:
           $version = (& .\package\PayMerge-PDF.exe --version | Out-String).Trim()
           if ($version -ne $env:EXPECTED_VERSION) { throw "Unexpected EXE version: $version" }
           python scripts/test_cli.py package/PayMerge-PDF.exe
-      - name: Request production signing and wait for maintainer approval
-        if: steps.plan.outputs.artifact == 'PayMerge-PDF-signed'
-        uses: SignPath/github-action-submit-signing-request@c92b958760219087e01f8d67a1669ed57afe2627 # v2
-        with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
-          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
-          github-artifact-id: ${{ needs.build.outputs.artifact-id }}
-          parameters: |
-            version: ${{ toJSON(needs.build.outputs.version) }}
-          wait-for-completion: true
-          wait-for-completion-timeout-in-seconds: 7200
-          output-artifact-directory: signed
-      - name: Verify and exercise the signed EXE
-        if: steps.plan.outputs.artifact == 'PayMerge-PDF-signed'
-        env:
-          EXPECTED_VERSION: ${{ needs.build.outputs.version }}
-        run: |
-          $exe = Get-Item signed/PayMerge-PDF.exe
-          $sig = Get-AuthenticodeSignature -LiteralPath $exe.FullName
-          if ($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate) { throw "Invalid or untimestamped signature: $($sig.Status)" }
-          if ($sig.SignerCertificate.GetNameInfo('SimpleName', $false) -ne 'SignPath Foundation') { throw 'Unexpected signing identity' }
-          if ($exe.VersionInfo.ProductVersion -ne $env:EXPECTED_VERSION) { throw 'Signed EXE version mismatch' }
-          python scripts/test_cli.py $exe.FullName
-      - uses: actions/upload-artifact@v7
-        if: steps.plan.outputs.artifact == 'PayMerge-PDF-signed'
-        with:
-          name: PayMerge-PDF-signed
-          path: signed/PayMerge-PDF.exe
-          if-no-files-found: error
 
-  release:
-    needs: [build, test]
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.test.outputs.publish == 'true'
-    runs-on: ubuntu-24.04
-    concurrency: publish-release
-    permissions:
-      contents: write
-    env:
-      TAG: v${{ needs.build.outputs.version }}
-      GH_TOKEN: ${{ github.token }}
+  gui:
+    name: Windows GUI
+    needs: build
+    runs-on: windows-2025
     steps:
-      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: ${{ needs.test.outputs.release-artifact }}
-          path: package
-      - name: Publish a new version with its update manifest
-        run: bash scripts/publish-release.sh
+          name: PayMerge-PDF-windows-ui-tests
+          path: tests
+      - name: Run the offscreen desktop tests
+        run: |
+          $stdout = Join-Path $env:RUNNER_TEMP 'desktop-tests.stdout'
+          $stderr = Join-Path $env:RUNNER_TEMP 'desktop-tests.stderr'
+          $test = Start-Process -FilePath .\tests\PayMerge-PDF-ui-tests.exe -ArgumentList @('ui::tests::', '--test-threads=1') -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+          $output = Get-Content -LiteralPath $stdout -Raw -Encoding UTF8
+          Write-Output $output
+          Get-Content -LiteralPath $stderr -Encoding UTF8
+          if ($test.ExitCode -ne 0 -or $output -notmatch 'test result: ok\. [1-9]\d* passed; 0 failed; 0 ignored;') {
+              throw 'The native desktop test suite did not pass.'
+          }
+          foreach ($case in @('first_export_collects_identity_and_resumes_merge', 'agent_dialog_copies_the_displayed_prompt', 'headless_layout_handles_recognized_missing_and_conflicting_fields')) {
+              if ($output -notmatch "test ui::tests::$case \.\.\. ok") { throw "Missing desktop test result: $case" }
+          }
+
+  audit:
+    uses: ./.github/workflows/rust-security.yml

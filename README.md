@@ -41,7 +41,7 @@
 
 ## 构建与测试
 
-GitHub Actions 在提交到 `main`、对 `main` 提交 PR 或手动运行时，使用 Ubuntu 交叉编译单文件 EXE，再在 Windows 上验证版本和实际合并。主分支通过后，如该版本尚未发布，工作流会创建正式 Release，上传同一份 EXE 和更新清单。发新版时一并更新 `Cargo.toml` 和 `Cargo.lock` 的项目版本号，发布说明取自该次提交信息。[查看构建与发布记录](https://github.com/ZhangStudyLife/PayMerge-PDF/actions/workflows/windows.yml)
+GitHub Actions 在 PR 和 `main` 推送时运行 Linux 检查、Windows CLI 和离屏 GUI 回归测试以及 Rust 供应链审计。正式发版由维护者从 `main` 手动触发，默认预演。发布说明来自 [变更日志](CHANGELOG.md)，正式 Release 附带 SHA-256 和 CycloneDX SBOM。[构建记录](https://github.com/ZhangStudyLife/PayMerge-PDF/actions/workflows/windows.yml) · [发版步骤](CONTRIBUTING.md#正式发版)
 
 本地 Linux x64 构建沿用相同脚本。工具链、依赖缓存、临时文件和构建产物均在项目内。
 

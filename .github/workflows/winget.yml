@@ -1,0 +1,51 @@
+name: Update WinGet manifest
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      submit:
+        description: Open a pull request in microsoft/winget-pkgs
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-winget-manifest
+  cancel-in-progress: false
+
+jobs:
+  update:
+    if: github.repository == 'ZhangStudyLife/PayMerge-PDF' && github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Generate and validate the manifest for the latest release
+        id: manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .\scripts\prepare-winget-update.ps1
+      - uses: actions/upload-artifact@v7
+        if: steps.manifest.outputs.directory != ''
+        with:
+          name: winget-manifests
+          path: ${{ steps.manifest.outputs.directory }}
+          if-no-files-found: error
+      - name: Open the WinGet update PR
+        if: steps.manifest.outputs.directory != '' && (github.event_name == 'schedule' || inputs.submit)
+        env:
+          WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_CREATE_GITHUB_TOKEN }}
+          MANIFEST_DIR: ${{ steps.manifest.outputs.directory }}
+          PR_TITLE: ${{ steps.manifest.outputs.title }}
+        run: |
+          if (!$env:WINGET_CREATE_GITHUB_TOKEN) {
+              Write-Warning 'Set WINGET_CREATE_GITHUB_TOKEN to enable upstream PR submission.'
+              return
+          }
+          & (Join-Path $env:RUNNER_TEMP 'wingetcreate.exe') submit --prtitle $env:PR_TITLE $env:MANIFEST_DIR
+          if ($LASTEXITCODE -ne 0) { throw 'WinGet PR submission failed.' }

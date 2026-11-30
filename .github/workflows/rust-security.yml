@@ -1,0 +1,19 @@
+name: Rust supply chain
+
+on:
+  workflow_call:
+  schedule:
+    - cron: '23 2 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Rust supply chain
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: bash scripts/supply-chain.sh audit

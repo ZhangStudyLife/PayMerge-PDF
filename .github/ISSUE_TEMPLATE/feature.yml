@@ -1,0 +1,17 @@
+name: 功能建议
+description: 建议改进合票
+title: "[建议] "
+body:
+  - type: textarea
+    id: use-case
+    attributes:
+      label: 使用场景
+      description: 说明你要完成的操作，以及目前遇到的困难。
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 希望怎样操作
+    validations:
+      required: true

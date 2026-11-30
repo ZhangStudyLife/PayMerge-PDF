@@ -11,6 +11,7 @@ export PATH="$CARGO_HOME/bin:$PAYMERGE_ROOT/.tools/llvm-mingw/bin:$PATH"
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER="$PAYMERGE_ROOT/.tools/llvm-mingw/bin/x86_64-w64-mingw32-clang"
 export CC_x86_64_pc_windows_gnullvm="$PAYMERGE_ROOT/.tools/llvm-mingw/bin/x86_64-w64-mingw32-clang"
 export AR_x86_64_pc_windows_gnullvm="$PAYMERGE_ROOT/.tools/llvm-mingw/bin/llvm-ar"
+export PAYMERGE_PDFIUM_VERSION=8125
 export PAYMERGE_PDFIUM_DIR="$PAYMERGE_ROOT/.tools/pdfium-linux/lib"
 export PYTHONDONTWRITEBYTECODE=1
 mkdir -p "$TMPDIR" "$XDG_CACHE_HOME"

@@ -1,0 +1,31 @@
+name: 报告问题
+description: 报告合票的使用问题
+title: "[问题] "
+body:
+  - type: input
+    id: version
+    attributes:
+      label: 合票版本
+      description: 可从设置中查看，或运行 EXE 的 --version。
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows 版本
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: 复现步骤
+      description: 说明使用桌面端还是 CLI。若需附文件，请用合成票据和截图。
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: 实际结果和预期结果
+      description: 粘贴错误信息前请去除姓名、学号、发票号和本机路径。
+    validations:
+      required: true

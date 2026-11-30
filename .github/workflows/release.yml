@@ -1,0 +1,159 @@
+name: Publish Windows release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version in Cargo.toml (X.Y.Z)
+        type: string
+        required: true
+      publish:
+        description: Publish this version to GitHub Releases
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ inputs.publish && 'publish-release' || format('preview-release-{0}', github.run_id) }}
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    name: Validate the release version
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      build: ${{ steps.plan.outputs.build }}
+    steps:
+      - name: Require the upstream main branch
+        env:
+          REPOSITORY: ${{ github.repository }}
+          REF: ${{ github.ref }}
+        run: |
+          if [[ "$REPOSITORY" != ZhangStudyLife/PayMerge-PDF || "$REF" != refs/heads/main ]]; then
+            echo 'Run this workflow from main in ZhangStudyLife/PayMerge-PDF.' >&2
+            exit 1
+          fi
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check version, changelog and release state
+        id: plan
+        env:
+          VERSION: ${{ inputs.version }}
+          PUBLISH: ${{ inputs.publish }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/publish-release.sh --plan
+
+  ci:
+    needs: preflight
+    if: needs.preflight.outputs.build == 'true'
+    uses: ./.github/workflows/windows.yml
+    with:
+      include-sbom: true
+
+  sign:
+    name: Sign and verify the release EXE
+    needs: ci
+    if: inputs.publish && vars.SIGNPATH_ENABLED == 'true'
+    runs-on: windows-2025
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.10'
+      - run: |
+          python -m pip install --only-binary=:all: -r requirements-validation.txt
+      - name: Request production signing and wait for maintainer approval
+        uses: SignPath/github-action-submit-signing-request@c92b958760219087e01f8d67a1669ed57afe2627 # v2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          github-artifact-id: ${{ needs.ci.outputs.artifact-id }}
+          parameters: |
+            version: ${{ toJSON(needs.ci.outputs.version) }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: signed
+      - name: Verify and exercise the signed EXE
+        env:
+          EXPECTED_VERSION: ${{ needs.ci.outputs.version }}
+        run: |
+          $exe = Get-Item signed/PayMerge-PDF.exe
+          $sig = Get-AuthenticodeSignature -LiteralPath $exe.FullName
+          if ($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate) { throw "Invalid or untimestamped signature: $($sig.Status)" }
+          if ($sig.SignerCertificate.GetNameInfo('SimpleName', $false) -ne 'SignPath Foundation') { throw 'Unexpected signing identity' }
+          if ($exe.VersionInfo.ProductVersion -ne $env:EXPECTED_VERSION) { throw 'Signed EXE version mismatch' }
+          python scripts/test_cli.py $exe.FullName
+      - uses: actions/upload-artifact@v7
+        with:
+          name: PayMerge-PDF-signed
+          path: signed/PayMerge-PDF.exe
+          if-no-files-found: error
+
+  preview:
+    name: Prepare release files
+    needs: [preflight, ci]
+    if: '!inputs.publish'
+    runs-on: ubuntu-24.04
+    env:
+      TAG: ${{ needs.preflight.outputs.tag }}
+      SIGNED: 'false'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: PayMerge-PDF-windows-x64
+          path: package
+      - uses: actions/download-artifact@v8
+        with:
+          name: PayMerge-PDF-SBOM
+          path: package
+      - run: bash scripts/publish-release.sh --prepare-only
+      - uses: actions/upload-artifact@v7
+        with:
+          name: PayMerge-PDF-release-preview
+          path: |
+            package/PayMerge-PDF-${{ env.TAG }}-windows-x64.*
+            ${{ runner.temp }}/notes.md
+          if-no-files-found: error
+
+  release:
+    name: Publish verified release
+    needs: [preflight, ci, sign]
+    if: >-
+      !cancelled() && inputs.publish && needs.ci.result == 'success' &&
+      (vars.SIGNPATH_ENABLED != 'true' || needs.sign.result == 'success')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.preflight.outputs.tag }}
+      SIGNED: ${{ vars.SIGNPATH_ENABLED == 'true' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ vars.SIGNPATH_ENABLED == 'true' && 'PayMerge-PDF-signed' || 'PayMerge-PDF-windows-x64' }}
+          path: package
+      - uses: actions/download-artifact@v8
+        with:
+          name: PayMerge-PDF-SBOM
+          path: package
+      - name: Upload files, verify release digests and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/publish-release.sh

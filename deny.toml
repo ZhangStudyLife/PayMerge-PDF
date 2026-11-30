@@ -1,0 +1,23 @@
+[graph]
+targets = [{ triple = "x86_64-pc-windows-gnullvm" }]
+exclude-dev = true
+
+[licenses]
+allow = [
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+exceptions = [
+    # eframe embeds its default fonts, and the project bundles their license notices.
+    { crate = "epaint_default_fonts@0.37.0", allow = ["OFL-1.1", "Ubuntu-font-1.0"] },
+    # The Mozilla root certificate data has its own redistribution license.
+    { crate = "webpki-roots@1.0.12", allow = ["CDLA-Permissive-2.0"] },
+]
+
+[bans]
+multiple-versions = "warn"
