@@ -1,6 +1,6 @@
 [package]
 name = "paymerge-pdf"
-version = "7.3.0"
+version = "7.4.0"
 edition = "2024"
 rust-version = "1.100"
 description = "ASC 实验室发票三合一桌面工具"

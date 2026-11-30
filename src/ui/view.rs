@@ -93,6 +93,9 @@ impl App {
                 {
                     self.open_configuration();
                 }
+                ui.hyperlink_to("给个 Star", paymerge_pdf::update::REPOSITORY_URL)
+                    .on_hover_text("在 GitHub 仓库右上角点击 Star 支持合票");
+                ui.hyperlink_to("项目仓库", paymerge_pdf::update::REPOSITORY_URL);
             });
         });
         ui.add_space(7.0);

@@ -1,0 +1,73 @@
+name: Windows build and release
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash scripts/setup.sh
+      - run: bash scripts/check.sh
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_INCREMENTAL: "0"
+      - id: package
+        run: |
+          bash scripts/build.sh
+          python3 -c 'import tomllib; print("version=" + tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])' >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: PayMerge-PDF-windows-x64
+          path: dist/PayMerge-PDF-${{ steps.package.outputs.version }}-windows-x64/PayMerge-PDF.exe
+          if-no-files-found: error
+
+  test:
+    needs: build
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: PayMerge-PDF-windows-x64
+          path: package
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.10'
+      - run: python -m pip install --only-binary=:all: -r requirements-validation.txt
+      - name: Verify the packaged EXE and merge synthetic invoices
+        env:
+          EXPECTED_VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          $version = (& .\package\PayMerge-PDF.exe --version | Out-String).Trim()
+          if ($version -ne $env:EXPECTED_VERSION) { throw "Unexpected EXE version: $version" }
+          python scripts/test_cli.py package/PayMerge-PDF.exe
+
+  release:
+    needs: [build, test]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    concurrency: publish-release
+    permissions:
+      contents: write
+    env:
+      TAG: v${{ needs.build.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: PayMerge-PDF-windows-x64
+          path: package
+      - name: Publish a new version with its update manifest
+        run: bash scripts/publish-release.sh

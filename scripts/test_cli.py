@@ -1,4 +1,5 @@
 """Exercise the Windows CLI through the same subprocess pipes an agent uses."""
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -46,7 +47,7 @@ def check_cli(exe, root):
     merged = call(merge + named)
     output = root / "张三_A组_12.30_1234.pdf"
     assert Path(merged["output"]) == output and merged["page_count"] == 2
-    with pypdfium2.PdfDocument(output) as document:
+    with closing(pypdfium2.PdfDocument(output)) as document:
         assert len(document) == 2
         page = document[len(document) - 1]
         image = page.render().to_pil().convert("RGB")
@@ -65,7 +66,7 @@ def check_cli(exe, root):
     assert call(manual, 1)["error"]["code"] == "review_required"
     assert output.read_bytes() == b"existing file"
     assert call(manual + ["--confirm"])["page_count"] == 1
-    with pypdfium2.PdfDocument(output) as document:
+    with closing(pypdfium2.PdfDocument(output)) as document:
         assert len(document) == 1
 
 

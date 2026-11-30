@@ -216,7 +216,13 @@ impl Updates {
                             )
                             .clicked();
                     }
-                    ui.hyperlink_to("GitHub", format!("{}/releases", update::REPOSITORY_URL));
+                    if let Some(release) = &self.available {
+                        ui.hyperlink_to("浏览器下载", &release.download_url);
+                    }
+                    ui.hyperlink_to(
+                        "发布页",
+                        format!("{}/releases/latest", update::REPOSITORY_URL),
+                    );
                 });
             });
         self.open = open;

@@ -27,11 +27,13 @@ pub struct ReleaseInfo {
     pub version: String,
     pub notes: String,
     pub download_url: String,
+    pub asset_id: Option<u64>,
     pub sha256: String,
     pub size: u64,
 }
 #[derive(Deserialize)]
 struct GithubAsset {
+    id: Option<u64>,
     name: String,
     browser_download_url: String,
     digest: Option<String>,
@@ -131,23 +133,42 @@ pub fn release_from_json(json: &[u8], current: &str) -> Result<Option<ReleaseInf
         version: version.to_string(),
         notes: release.body.unwrap_or_default(),
         download_url: asset.browser_download_url,
+        asset_id: asset.id,
         sha256: sha256.to_lowercase(),
         size: asset.size,
     }))
 }
 pub fn check_latest(current: &str) -> Result<Option<ReleaseInfo>> {
-    let response = client(Duration::from_secs(25))
-        .get(&format!(
-            "https://api.github.com/repos/{REPOSITORY}/releases/latest"
-        ))
+    let agent = client(Duration::from_secs(25));
+    let manifest = format!("{REPOSITORY_URL}/releases/latest/download/update.json");
+    let primary = agent
+        .get(&manifest)
+        .call()
+        .map_err(|error| message(error.to_string()))
+        .and_then(|response| read_release(response, current));
+    let first_error = match primary {
+        Ok(result) => return Ok(result),
+        Err(error) => error,
+    };
+    let api = format!("https://api.github.com/repos/{REPOSITORY}/releases/latest");
+    match agent
+        .get(&api)
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2026-03-10")
-        .call();
-    let mut response = match response {
-        Ok(response) => response,
-        Err(ureq::Error::StatusCode(404)) => return Ok(None),
-        Err(error) => return Err(message(format!("无法检查更新：{error}"))),
-    };
+        .call()
+    {
+        Ok(response) => read_release(response, current),
+        Err(ureq::Error::StatusCode(404)) => Ok(None),
+        Err(error) => Err(message(format!(
+            "无法检查更新。发布清单：{first_error}；GitHub API：{error}"
+        ))),
+    }
+}
+
+fn read_release(
+    mut response: ureq::http::Response<ureq::Body>,
+    current: &str,
+) -> Result<Option<ReleaseInfo>> {
     let mut bytes = Vec::new();
     response
         .body_mut()
@@ -205,10 +226,25 @@ pub fn download_update(
 ) -> Result<StagedUpdate> {
     let staged = new_stage(&release.version, executable)?;
     let path = staged.directory.path().join("payload").join(MAIN_EXE);
-    let mut response = client(Duration::from_secs(15 * 60))
-        .get(&release.download_url)
-        .call()
-        .map_err(|error| message(format!("下载失败：{error}")))?;
+    let agent = client(Duration::from_secs(15 * 60));
+    let mut response = match agent.get(&release.download_url).call() {
+        Ok(response) => response,
+        Err(first_error) => {
+            let id = release
+                .asset_id
+                .ok_or_else(|| message(format!("下载失败：{first_error}")))?;
+            let url = format!("https://api.github.com/repos/{REPOSITORY}/releases/assets/{id}");
+            agent
+                .get(&url)
+                .header("Accept", "application/octet-stream")
+                .call()
+                .map_err(|error| {
+                    message(format!(
+                        "下载失败。发布附件：{first_error}；GitHub API：{error}"
+                    ))
+                })?
+        }
+    };
     let mut output = fs::File::create(&path)?;
     let mut reader = response.body_mut().as_reader();
     let mut hash = Sha256::new();

@@ -33,11 +33,15 @@
 
 启动时和运行期间每 6 小时检查本仓库正式 GitHub Releases，也可点击“更新”。下载单 EXE、核对 GitHub SHA256 后，点击“重启并升级”。程序复制自身作为临时升级进程，等待旧实例退出后替换原 EXE，并校验新版版本号和内嵌 PDF 引擎；失败时恢复原文件。个人设置和输出 PDF 不参与替换，升级暂存文件完成后清理。支持中文、空格路径及重命名后的 EXE。
 
-**7.1 及更早版本首次切换到单文件版需要手动下载。** 旧版本采用 ZIP 更新协议；7.2 起使用 EXE 更新协议。之后发布新版时，更新 `Cargo.toml` 版本号，创建对应 `vX.Y.Z` 正式 Release 并上传 `PayMerge-PDF.exe`，客户端即可发现并校验。
+7.4 起优先从 GitHub 发布页读取 `update.json`；读取失败时改查 Releases API。附件连接失败时会尝试 GitHub 附件 API，也可以在更新窗口点击“浏览器下载”。主界面提供“项目仓库”和“给个 Star”链接。
+
+**7.1 及更早版本首次切换到单文件版需要手动下载。** 旧版本采用 ZIP 更新协议；7.2 起可在程序内直接升级。
 
 ## 构建与测试
 
-开发和 Windows 交叉编译在 Linux x64 服务器完成。工具链、依赖缓存、临时文件和构建产物均在项目内，不修改全局 shell 配置。
+GitHub Actions 在提交到 `main`、对 `main` 提交 PR 或手动运行时，使用 Ubuntu 交叉编译单文件 EXE，再在 Windows 上验证版本和实际合并。主分支通过后，如该版本尚未发布，工作流会创建正式 Release，上传同一份 EXE 和更新清单。发新版时一并更新 `Cargo.toml` 和 `Cargo.lock` 的项目版本号，发布说明取自该次提交信息。[查看构建与发布记录](https://github.com/ZhangStudyLife/PayMerge-PDF/actions/workflows/windows.yml)
+
+本地 Linux x64 构建沿用相同脚本。工具链、依赖缓存、临时文件和构建产物均在项目内。
 
 ```bash
 bash scripts/setup.sh
