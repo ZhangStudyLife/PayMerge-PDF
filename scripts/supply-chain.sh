@@ -31,7 +31,7 @@ case "${1:-}" in
         ;;
     sbom)
         source scripts/env.sh
-        raw_bom=$(mktemp --suffix=.cdx.json paymerge-sbom.XXXXXXXX)
+        raw_bom=$(mktemp --suffix=.json paymerge-sbom.XXXXXXXX)
         trap 'rm -f -- "$raw_bom"; rm -rf -- "$workspace"' EXIT
         install_cargo_tool cargo-cyclonedx \
             https://github.com/CycloneDX/cyclonedx-rust-cargo/releases/download/cargo-cyclonedx-0.5.10/cargo-cyclonedx-x86_64-unknown-linux-gnu.tar.xz \
@@ -43,7 +43,7 @@ case "${1:-}" in
         target=x86_64-pc-windows-gnullvm
         cargo metadata --locked --format-version 1 --features desktop --filter-platform "$target" > /dev/null
         cargo cyclonedx --target "$target" --features desktop --format json --spec-version 1.6 \
-            --no-build-deps --override-filename "$raw_bom"
+            --no-build-deps --override-filename "${raw_bom%.json}"
         git diff --exit-code -- Cargo.lock
         python3 scripts/add-embedded-components.py "$raw_bom" "$2"
         "$workspace/cyclonedx" validate --input-file "$2" --fail-on-errors
