@@ -3,7 +3,7 @@
 PAYMERGE_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 export PAYMERGE_ROOT
 export RUSTUP_HOME="$PAYMERGE_ROOT/.tools/rustup"
-export CARGO_HOME="$PAYMERGE_ROOT/.tools/cargo"
+export CARGO_HOME="${PAYMERGE_CARGO_HOME:-$PAYMERGE_ROOT/.tools/cargo}"
 export CARGO_TARGET_DIR="$PAYMERGE_ROOT/target"
 export XDG_CACHE_HOME="$PAYMERGE_ROOT/.cache"
 export TMPDIR="$PAYMERGE_ROOT/.tmp"

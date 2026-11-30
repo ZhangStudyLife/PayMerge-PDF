@@ -39,6 +39,9 @@ jobs:
         with:
           path: .cache/downloads
           key: paymerge-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'scripts/setup.sh', 'scripts/env.sh') }}
+      - name: Place the CI Cargo registry outside the source tree
+        # rust-cache treats manifests under the workspace as project crates.
+        run: printf 'PAYMERGE_CARGO_HOME=%s\n' "$RUNNER_TEMP/paymerge-cargo" >> "$GITHUB_ENV"
       - run: bash scripts/setup.sh
       - name: Save verified downloads
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.downloads.outputs.cache-hit != 'true'
@@ -59,7 +62,6 @@ jobs:
           shared-key: paymerge-windows-x64
           key: ${{ hashFiles('rust-toolchain.toml', 'scripts/env.sh', 'scripts/setup.sh', 'scripts/check.sh', 'scripts/build.sh', 'scripts/build-windows-tests.sh') }}
           cache-bin: false
-          cache-workspace-crates: true
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - run: bash scripts/check.sh
       - id: package
