@@ -4,10 +4,12 @@ source "$(dirname -- "$0")/env.sh"
 cd "$PAYMERGE_ROOT"
 download() {
     local url="$1" file="$2" sha="$3"
-    if [[ ! -f "$file" ]] || ! echo "$sha  $file" | sha256sum --check --status; then
-        curl --fail --silent --show-error --location --continue-at - --retry 3 --connect-timeout 20 --max-time 1800 "$url" -o "$file"
-        echo "$sha  $file" | sha256sum --check
+    if [[ -f "$file" ]] && echo "$sha  $file" | sha256sum --check --status; then
+        return
     fi
+    rm -f -- "$file"
+    curl --fail --silent --show-error --location --retry 3 --connect-timeout 20 --max-time 1800 "$url" -o "$file"
+    echo "$sha  $file" | sha256sum --check
 }
 mkdir -p .cache/downloads .tools assets
 if [[ ! -x "$CARGO_HOME/bin/rustup" ]]; then
@@ -32,7 +34,7 @@ for platform in linux win; do
         sha=9a964261760cff52570aabf038ab346d3a5034dd8b30d0d5fe8861235d356b8b
     fi
     archive="$PAYMERGE_ROOT/.cache/downloads/pdfium-$platform.tgz"
-    download "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8125/pdfium-$platform-x64.tgz" "$archive" "$sha"
+    download "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/$PAYMERGE_PDFIUM_VERSION/pdfium-$platform-x64.tgz" "$archive" "$sha"
     mkdir -p ".tools/pdfium-$platform"
     tar -xzf "$archive" -C ".tools/pdfium-$platform"
 done

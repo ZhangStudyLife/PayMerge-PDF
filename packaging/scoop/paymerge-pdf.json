@@ -1,0 +1,30 @@
+{
+    "version": "7.6.1",
+    "description": "合票 · 将发票、购买记录和支付记录合并成一份 A4 PDF。",
+    "homepage": "https://github.com/ZhangStudyLife/PayMerge-PDF",
+    "license": "MIT",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/ZhangStudyLife/PayMerge-PDF/releases/download/v7.6.1/PayMerge-PDF-v7.6.1-windows-x64.exe#/PayMerge-PDF.exe",
+            "hash": "76f91ceb8c55825edb71b1b511f188efc2551d949603acb89525c01a63acbbf5"
+        }
+    },
+    "bin": "PayMerge-PDF.exe",
+    "shortcuts": [
+        [
+            "PayMerge-PDF.exe",
+            "PayMerge-PDF"
+        ]
+    ],
+    "checkver": "github",
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/ZhangStudyLife/PayMerge-PDF/releases/download/v$version/PayMerge-PDF-v$version-windows-x64.exe#/PayMerge-PDF.exe"
+            }
+        },
+        "hash": {
+            "url": "$url.sha256"
+        }
+    }
+}

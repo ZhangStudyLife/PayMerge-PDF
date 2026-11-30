@@ -1,0 +1,13 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.9.0.schema.json
+
+PackageIdentifier: ZhangStudyLife.PayMerge-PDF
+PackageVersion: 7.6.1
+InstallerType: portable
+Commands:
+  - PayMerge-PDF
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/ZhangStudyLife/PayMerge-PDF/releases/download/v7.6.1/PayMerge-PDF-v7.6.1-windows-x64.exe
+    InstallerSha256: 76F91CEB8C55825EDB71B1B511F188EFC2551D949603ACB89525C01A63ACBBF5
+ManifestType: installer
+ManifestVersion: 1.9.0

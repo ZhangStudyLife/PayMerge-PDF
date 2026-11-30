@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.9.0.schema.json
+
+PackageIdentifier: ZhangStudyLife.PayMerge-PDF
+PackageVersion: 7.6.1
+PackageLocale: zh-CN
+Publisher: ZhangStudyLife
+PublisherUrl: https://github.com/ZhangStudyLife
+PublisherSupportUrl: https://github.com/ZhangStudyLife/PayMerge-PDF/issues
+PackageName: 合票
+PackageUrl: https://github.com/ZhangStudyLife/PayMerge-PDF
+License: MIT
+LicenseUrl: https://github.com/ZhangStudyLife/PayMerge-PDF/blob/main/LICENSE
+ShortDescription: 将发票、购买记录和支付记录合并成一份 A4 PDF。
+Moniker: paymerge-pdf
+ManifestType: defaultLocale
+ManifestVersion: 1.9.0
