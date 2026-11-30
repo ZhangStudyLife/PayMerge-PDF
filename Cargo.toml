@@ -4,7 +4,7 @@ version = "7.4.0"
 edition = "2024"
 rust-version = "1.100"
 description = "ASC 实验室发票三合一桌面工具"
-license = "LicenseRef-Internal"
+license = "MIT"
 default-run = "paymerge-pdf"
 
 [features]

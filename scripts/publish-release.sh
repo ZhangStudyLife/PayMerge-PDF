@@ -16,6 +16,7 @@ if release=$(gh release view "$TAG" --json isDraft,targetCommitish); then
 else
     {
         printf '[下载 %s](%s)\n\n' "$download_name" "$download_url"
+        printf '[Code signing policy](https://github.com/%s/blob/main/docs/code-signing.md)\n\n' "$GITHUB_REPOSITORY"
         git log -1 --format=%B
     } > "$RUNNER_TEMP/notes.md"
     gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "合票 $TAG" --notes-file "$RUNNER_TEMP/notes.md"

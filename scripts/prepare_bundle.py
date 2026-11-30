@@ -12,6 +12,7 @@ destination.mkdir(parents=True, exist_ok=True)
 with tempfile.TemporaryDirectory(prefix='embedded-licenses-', dir=ROOT / '.tmp') as directory:
     package = Path(directory)
     subprocess.run(['python3', str(ROOT / 'scripts/package_licenses.py'), str(package)], check=True)
+    shutil.copyfile(ROOT / 'LICENSE', package / 'licenses' / 'PayMerge-PDF-MIT.txt')
     for source in sorted((ROOT / 'assets').glob('OFL-*.txt')):
         shutil.copyfile(source, package / 'licenses' / source.name)
     notices = []

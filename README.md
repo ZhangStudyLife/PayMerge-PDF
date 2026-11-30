@@ -4,6 +4,8 @@
 
 [下载 Windows 单文件版](https://github.com/ZhangStudyLife/PayMerge-PDF/releases/latest) · [使用说明](docs/使用说明.md) · [7.2 测试报告](docs/7.2-测试报告.md)
 
+项目原创代码采用 MIT 许可证，允许商用、修改及再分发，分发时须保留版权和许可声明。PDFium、字体及第三方依赖沿用各自的许可证。[MIT License](LICENSE) · [Code signing policy](docs/code-signing.md)
+
 ![合票](docs/previews/workspace-ready.png)
 
 ## 使用
