@@ -20,9 +20,10 @@ gh release upload "$TAG" "$exe" --clobber
 id=$(gh release view "$TAG" --json databaseId --jq .databaseId)
 digest="sha256:$(sha256sum "$exe" | cut -d' ' -f1)"
 gh api "repos/$GITHUB_REPOSITORY/releases/$id" |
-    jq -e --arg tag "$TAG" --arg digest "$digest" --argjson size "$(stat -c %s "$exe")" '
+    jq -e --arg tag "$TAG" --arg digest "$digest" --argjson size "$(stat -c %s "$exe")" \
+        --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/PayMerge-PDF.exe" '
         {tag_name, body, assets: [.assets[] | select(.name == "PayMerge-PDF.exe") |
-            {id, name, browser_download_url, digest, size}]} |
+            {id, name, browser_download_url: $url, digest, size}]} |
         select(.tag_name == $tag and (.assets | length) == 1 and
             .assets[0].digest == $digest and .assets[0].size == $size)
     ' > "$RUNNER_TEMP/update.json"
