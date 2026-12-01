@@ -265,7 +265,7 @@ pub fn download_update(
     }
     output.flush()?;
     drop(output);
-    let digest = format!("{:x}", hash.finalize());
+    let digest = digest_hex(&hash.finalize());
     if bytes != release.size || digest != release.sha256 {
         return Err(message("SHA256 校验失败，当前版本未更改"));
     }
@@ -303,6 +303,10 @@ fn safe_executable_name(path: &str) -> Result<()> {
 fn valid_hash(hash: &str) -> bool {
     hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
+pub(crate) fn digest_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 pub fn hash_file(path: &Path) -> Result<String> {
     let mut source = fs::File::open(path)?;
     let mut hash = Sha256::new();
@@ -314,7 +318,7 @@ pub fn hash_file(path: &Path) -> Result<String> {
         }
         hash.update(&buffer[..count]);
     }
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(digest_hex(&hash.finalize()))
 }
 fn verify_files(root: &Path, files: &[PackageFile]) -> Result<()> {
     if files.len() != 1 || files[0].path != MAIN_EXE || !valid_hash(&files[0].sha256) {
@@ -346,6 +350,23 @@ fn ensure_plain_path(root: &Path, relative: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn digest_hex_preserves_leading_zeroes() {
+        assert_eq!(digest_hex(&[0x00, 0x0a, 0x1f, 0xff]), "000a1fff");
+    }
+
+    #[test]
+    fn sha256_matches_known_vector() {
+        let expected = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert_eq!(digest_hex(&Sha256::digest(b"abc")), expected);
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("sample.bin");
+        fs::write(&path, b"abc").unwrap();
+        assert_eq!(hash_file(&path).unwrap(), expected);
+    }
+
     fn release(version: &str) -> serde_json::Value {
         serde_json::json!({"tag_name":format!("v{version}"),"body":"更新","assets":[{"name":MAIN_EXE,"browser_download_url":format!("{REPOSITORY_URL}/releases/download/v{version}/{MAIN_EXE}"),"size":4096,"digest":format!("sha256:{}","a".repeat(64))}]})
     }
