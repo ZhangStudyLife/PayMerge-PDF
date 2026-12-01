@@ -50,7 +50,7 @@ fn materialize_pdfium(root: &std::path::Path) -> Result<PathBuf> {
         return Ok(directory);
     }
     let bytes = decode(include_bytes!("../.cache/bundle/pdfium.bin"))?;
-    if format!("{:x}", Sha256::digest(&bytes)) != EXPECTED.trim() {
+    if crate::update::digest_hex(&Sha256::digest(&bytes)) != EXPECTED.trim() {
         return Err(message("内嵌 PDF 引擎校验失败"));
     }
     let mut temporary = tempfile::NamedTempFile::new_in(&directory)?;
