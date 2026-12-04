@@ -2,13 +2,14 @@
 set -euo pipefail
 source "$(dirname -- "$0")/env.sh"
 cd "$PAYMERGE_ROOT"
+source scripts/download.sh
 download() {
     local url="$1" file="$2" sha="$3"
     if [[ -f "$file" ]] && echo "$sha  $file" | sha256sum --check --status; then
         return
     fi
     rm -f -- "$file"
-    curl --fail --silent --show-error --location --retry 3 --connect-timeout 20 --max-time 1800 "$url" -o "$file"
+    download_file "$url" "$file" 1800
     echo "$sha  $file" | sha256sum --check
 }
 mkdir -p .cache/downloads .tools assets

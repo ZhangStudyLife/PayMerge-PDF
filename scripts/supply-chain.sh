@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname -- "$0")/.."
+source scripts/download.sh
 
 workspace=$(mktemp -d)
 trap 'rm -rf -- "$workspace"' EXIT
@@ -8,7 +9,7 @@ export PATH="$workspace:$PATH"
 
 download_verified() {
     local url="$1" destination="$2" sha="$3"
-    curl --fail --silent --show-error --location --retry 3 "$url" -o "$destination"
+    download_file "$url" "$destination" 120
     printf '%s  %s\n' "$sha" "$destination" | sha256sum --check
 }
 
