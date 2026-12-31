@@ -14,6 +14,42 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 
 
+def check_merge_layout(call, root):
+    # A 538:456 page fits a 1889-pixel RGB row, with PDFium stride padding.
+    pdf = canvas.Canvas(str(root / "方向.pdf"))
+    colors = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0)]
+    for w, h in [(538, 456), (456, 538), (538, 456)]:
+        pdf.setPageSize((w, h))
+        for i, color in enumerate(colors):
+            pdf.setFillColorRGB(*(v / 255 for v in color))
+            pdf.rect((i % 2) * w / 2, (1 - i // 2) * h / 2, w / 2, h / 2, fill=1, stroke=0)
+        pdf.showPage()
+    pdf.save()
+    Image.new("RGBA", (32, 32), (255, 0, 0, 128)).save(root / "透明.png")
+    output = root / "方向合并.pdf"
+    args = ["merge", "--invoice", "方向.pdf", "--purchase", "透明.png", "--payment", "支付 图.jpg",
+            "--number", "00001234", "--amount", "12.30", "--confirm", "--output", output.name]
+    assert call(args)["page_count"] == 2
+    with closing(pypdfium2.PdfDocument(output)) as document:
+        assert len(document) == 2
+        for index, order in enumerate([[0, 1, 2, 3, 1, 3, 0, 2], [0, 1, 2, 3]]):
+            page = document[index]
+            assert abs(page.get_width() - 210 * 72 / 25.4) < 0.01
+            assert abs(page.get_height() - 297 * 72 / 25.4) < 0.01
+            image = page.render().to_pil().convert("RGB")
+            for i, expected in enumerate(order):
+                pixel = image.getpixel(((1 + i % 2) * image.width // 3, (1 + 2 * (i // 2)) * image.height // 8))
+                assert pixel == colors[expected], (index, i, pixel)
+        assert image.getpixel((image.width // 4, image.height * 3 // 4)) == (255, 127, 127)
+
+    # The first sheet has already been written when the final screenshot fails.
+    (root / "透明.png").write_bytes(b"invalid image")
+    output.write_bytes(b"original")
+    before = set(root.iterdir())
+    assert call(args + ["--overwrite"], 1)["error"]["code"] == "merge_failed"
+    assert output.read_bytes() == b"original" and set(root.iterdir()) == before
+
+
 def check_cli(exe, root):
     def call(args, expected=0):
         result = subprocess.run(
@@ -90,6 +126,7 @@ def check_cli(exe, root):
     assert call(manual + ["--confirm"])["page_count"] == 1
     with closing(pypdfium2.PdfDocument(output)) as document:
         assert len(document) == 1
+    check_merge_layout(call, root)
 
 
 if __name__ == "__main__":
