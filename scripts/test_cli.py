@@ -26,8 +26,13 @@ def check_merge_layout(call, root):
         pdf.showPage()
     pdf.save()
     Image.new("RGBA", (32, 32), (255, 0, 0, 128)).save(root / "透明.png")
+    photo = Image.new("RGB", (64, 32), "blue")
+    photo.paste("lime", (0, 0, 32, 32))
+    exif = photo.getexif()
+    exif[274] = 6  # Clockwise quarter turn, left/right becomes top/bottom.
+    photo.save(root / "旋转.jpg", exif=exif)
     output = root / "方向合并.pdf"
-    args = ["merge", "--invoice", "方向.pdf", "--purchase", "透明.png", "--payment", "支付 图.jpg",
+    args = ["merge", "--invoice", "方向.pdf", "--purchase", "透明.png", "--payment", "旋转.jpg",
             "--number", "00001234", "--amount", "12.30", "--confirm", "--output", output.name]
     assert call(args)["page_count"] == 2
     with closing(pypdfium2.PdfDocument(output)) as document:
@@ -41,6 +46,8 @@ def check_merge_layout(call, root):
                 pixel = image.getpixel(((1 + i % 2) * image.width // 3, (1 + 2 * (i // 2)) * image.height // 8))
                 assert pixel == colors[expected], (index, i, pixel)
         assert image.getpixel((image.width // 4, image.height * 3 // 4)) == (255, 127, 127)
+        assert image.getpixel((image.width * 3 // 4, image.height * 5 // 8))[1] > 240
+        assert image.getpixel((image.width * 3 // 4, image.height * 7 // 8))[2] > 240
 
     # The first sheet has already been written when the final screenshot fails.
     (root / "透明.png").write_bytes(b"invalid image")

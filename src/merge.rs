@@ -1,10 +1,7 @@
 mod output;
+mod records;
 
 use crate::{Result, message, pdf};
-use image::{
-    DynamicImage, Rgb, RgbImage,
-    imageops::{self, FilterType},
-};
 use output::Output;
 use pdfium_render::prelude::*;
 use std::{io, path::Path};
@@ -72,25 +69,6 @@ fn draw_invoice(output: &mut Output, page: &PdfPage, y: u32) -> Result<()> {
     Ok(())
 }
 
-fn white_rgb(image: DynamicImage) -> RgbImage {
-    let rgba = image.into_rgba8();
-    RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
-        let p = rgba.get_pixel(x, y).0;
-        let a = u32::from(p[3]);
-        Rgb(std::array::from_fn(|i| {
-            ((u32::from(p[i]) * a + 255 * (255 - a) + 127) / 255) as u8
-        }))
-    })
-}
-
-fn draw_record(output: &mut Output, path: &Path, area: Rect) -> Result<()> {
-    let image = white_rgb(image::open(path)?);
-    let rect = area.fit(f64::from(image.width()), f64::from(image.height()));
-    let fitted = imageops::resize(&image, rect.width, rect.height, FilterType::Lanczos3);
-    output.image(rect, &fitted)?;
-    Ok(())
-}
-
 pub fn output_page_count(invoice_pages: usize) -> usize {
     invoice_pages / 2 + 1
 }
@@ -101,7 +79,7 @@ fn draw_records(output: &mut Output, paths: &[&Path]) -> Result<()> {
     if let [buy, pay] = paths {
         let quarter = CONTENT_WIDTH / 2;
         for (path, x) in [(buy, MARGIN), (pay, MARGIN + quarter + GAP / 2)] {
-            draw_record(
+            records::draw(
                 output,
                 path,
                 Rect {
@@ -117,11 +95,11 @@ fn draw_records(output: &mut Output, paths: &[&Path]) -> Result<()> {
 
     let sizes = paths
         .iter()
-        .map(image::image_dimensions)
-        .collect::<image::ImageResult<Vec<_>>>()?;
+        .map(|path| records::dimensions(path))
+        .collect::<Result<Vec<_>>>()?;
     let width_at = |(w, h): (u32, u32), row_height: u32| {
-        (u64::from(w) * u64::from(row_height) / u64::from(h.max(1)))
-            .clamp(1, u64::from(CONTENT_WIDTH)) as u32
+        (u64::from(w) * u64::from(row_height) / u64::from(h)).clamp(1, u64::from(CONTENT_WIDTH))
+            as u32
     };
     // Greedy wrapping preserves input order. Taller rows can only need more space.
     let pack = |row_height: u32| {
@@ -163,7 +141,7 @@ fn draw_records(output: &mut Output, paths: &[&Path]) -> Result<()> {
         let mut x = MARGIN + (CONTENT_WIDTH - width) / 2;
         for i in indices {
             let w = width_at(sizes[i], low);
-            draw_record(
+            records::draw(
                 output,
                 paths[i],
                 Rect {
@@ -199,6 +177,11 @@ pub fn merge_records<P: AsRef<Path>>(
 ) -> Result<usize> {
     if purchases.is_empty() || payments.is_empty() {
         return Err(message("购买记录和支付记录各至少需要一张图片"));
+    }
+    // Even one-pixel screenshots still need the standard gaps between them.
+    let max_images = ((CONTENT_WIDTH + GAP) / (GAP + 1)) * (HALF_HEIGHT / (GAP + 1));
+    if purchases.len() + payments.len() > max_images as usize {
+        return Err(message("截图过多，无法排入 A4 下半页"));
     }
     let records: Vec<_> = purchases
         .iter()
