@@ -15,6 +15,7 @@ pub struct Config {
     pub student_id: String,
     pub output_path_absolute: String,
     pub output_path_relative: String,
+    pub auto_check_updates: bool,
 }
 
 impl Config {
@@ -206,11 +207,14 @@ mod tests {
         )
         .unwrap();
         let mut config = Config::load_migrated(app.path(), &data).unwrap();
+        assert!(!config.auto_check_updates);
+        config.auto_check_updates = true;
         config.student_id = "001".into();
         config.set_output(&config.output_for_edit(app.path()), app.path());
         config.save(&data).unwrap();
         let saved = Config::load(&data).unwrap();
         assert!(saved.configured());
+        assert!(saved.auto_check_updates);
         assert_eq!(
             saved.output_directory(app.path()).unwrap(),
             app.path().join("输出")

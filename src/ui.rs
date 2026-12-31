@@ -443,7 +443,12 @@ impl App {
                         self.draft_output = folder.to_string_lossy().into_owned();
                     }
                 });
-                ui.add_space(20.0);
+                ui.add_space(12.0);
+                ui.checkbox(
+                    &mut self.draft.auto_check_updates,
+                    "启动时及每 6 小时自动检查 GitHub 更新",
+                );
+                ui.add_space(16.0);
                 ui.horizontal(|ui| {
                     save = ui
                         .add(
@@ -515,7 +520,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.completed();
         self.updates.poll();
-        if !cfg!(test) && self.updates.due() {
+        if !cfg!(test) && self.config.auto_check_updates && self.updates.due() {
             self.updates.check();
         }
         let context = ui.ctx().clone();
@@ -560,7 +565,7 @@ impl eframe::App for App {
             || self.updates.downloading
         {
             context.request_repaint_after(Duration::from_millis(100));
-        } else {
+        } else if self.config.auto_check_updates {
             context.request_repaint_after(Duration::from_secs(60));
         }
     }

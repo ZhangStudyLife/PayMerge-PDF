@@ -10,7 +10,9 @@ The Windows executable is built from this repository on GitHub-hosted runners. T
 
 ## Privacy
 
-Invoices, screenshots, extracted fields and personal reimbursement settings are processed and stored locally. The desktop app contacts GitHub at startup and periodically to check for updates. These requests disclose the network IP address and application version to GitHub. Downloading an update retrieves the release from GitHub. The repository and Star links open GitHub in the user's browser. The CLI processes invoices locally. [GitHub Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)
+Invoices, screenshots, extracted fields and personal reimbursement settings are processed locally. Scanned invoices and optional payment checks use the installed Windows OCR language pack. The program never downloads a recognition model or sends material to a recognition service.
+
+The desktop app checks GitHub for updates on request. Automatic checks at startup and every six hours are opt-in, including for settings migrated from older releases. These requests disclose the network IP address and application version to GitHub. Downloading an update retrieves the release from GitHub. The repository and Star links open GitHub in the user's browser. The CLI processes invoices locally. [GitHub Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)
 
 ## Maintainer setup
 
