@@ -84,7 +84,7 @@ impl StagedUpdate {
             restart,
             files: self.files.clone(),
         };
-        fs::write(&path, serde_json::to_vec_pretty(&plan)?)?;
+        fs::File::create_new(&path)?.write_all(&serde_json::to_vec_pretty(&plan)?)?;
         Ok(path)
     }
 }
@@ -371,31 +371,43 @@ pub fn hash_file(path: &Path) -> Result<String> {
     }
     Ok(digest_hex(&hash.finalize()))
 }
-fn verify_files(root: &Path, files: &[PackageFile]) -> Result<()> {
-    if files.len() != 1 || files[0].path != MAIN_EXE || !valid_hash(&files[0].sha256) {
-        return Err(message("升级内容只能包含主程序"));
+fn package_file(files: &[PackageFile]) -> Result<&PackageFile> {
+    match files {
+        [file] if file.path == MAIN_EXE && valid_hash(&file.sha256) => Ok(file),
+        _ => Err(message("升级内容只能包含主程序")),
     }
-    ensure_plain_path(root, MAIN_EXE)?;
-    if hash_file(&root.join(MAIN_EXE))? != files[0].sha256 {
+}
+
+fn verify_files(root: &Path, files: &[PackageFile]) -> Result<()> {
+    let file = package_file(files)?;
+    if executable_hash(&root.join(MAIN_EXE))? != file.sha256 {
         return Err(message("升级程序校验失败"));
     }
     Ok(())
 }
-fn ensure_plain_path(root: &Path, relative: &str) -> Result<()> {
-    let path = root.join(relative);
-    if let Ok(metadata) = fs::symlink_metadata(&path) {
-        #[cfg(windows)]
-        let reparse = {
-            use std::os::windows::fs::MetadataExt;
-            metadata.file_attributes() & 0x400 != 0
-        };
-        #[cfg(not(windows))]
-        let reparse = false;
-        if metadata.file_type().is_symlink() || reparse {
-            return Err(message("升级路径不允许符号链接或目录联接"));
-        }
+
+fn executable_hash(path: &Path) -> Result<String> {
+    let metadata = plain_metadata(path)?;
+    if !metadata.is_file() {
+        return Err(message("升级程序路径无效"));
     }
-    Ok(())
+    validate_size(metadata.len())?;
+    hash_file(path)
+}
+
+fn plain_metadata(path: &Path) -> Result<fs::Metadata> {
+    let metadata = fs::symlink_metadata(path)?;
+    #[cfg(windows)]
+    let reparse = {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & 0x400 != 0
+    };
+    #[cfg(not(windows))]
+    let reparse = false;
+    if metadata.file_type().is_symlink() || reparse {
+        return Err(message("升级路径不允许符号链接或目录联接"));
+    }
+    Ok(metadata)
 }
 
 #[cfg(test)]

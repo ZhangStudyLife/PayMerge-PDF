@@ -6,8 +6,13 @@ mod ui;
 fn main() {
     let args: Vec<_> = std::env::args_os().collect();
     if args.len() == 3 && args[1] == "--apply-update" {
-        let success = paymerge_pdf::update::apply_plan(std::path::Path::new(&args[2]))
-            .is_ok_and(|receipt| receipt.success);
+        let success = match paymerge_pdf::update::apply_plan(std::path::Path::new(&args[2])) {
+            Ok(receipt) => receipt.success,
+            Err(error) => {
+                eprintln!("升级失败：{error}");
+                false
+            }
+        };
         std::process::exit(if success { 0 } else { 1 });
     }
     if args.get(1).is_some_and(|arg| arg == "--verify-install") {

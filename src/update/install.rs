@@ -12,60 +12,57 @@ pub struct Receipt {
     pub message: String,
 }
 
-struct AppliedFile {
-    target: PathBuf,
-    backup: Option<PathBuf>,
-}
-
 struct InstallFailure {
     message: String,
     restored: bool,
 }
 
+fn read_record<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+    const MAX_RECORD_BYTES: u64 = 512 * 1024;
+    let metadata = plain_metadata(path)?;
+    if !metadata.is_file() || metadata.len() > MAX_RECORD_BYTES {
+        return Err(message("升级记录无效或过大"));
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    fs::File::open(path)?
+        .take(MAX_RECORD_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_RECORD_BYTES {
+        return Err(message("升级记录过大"));
+    }
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
 fn read_plan(path: &Path) -> Result<(PathBuf, InstallPlan)> {
-    let stage = path
-        .parent()
-        .ok_or_else(|| message("升级计划路径无效"))?
-        .canonicalize()?;
-    let plan: InstallPlan = serde_json::from_slice(&fs::read(path)?)?;
-    let app_dir = plan.app_dir.canonicalize()?;
-    if stage.parent() != Some(app_dir.as_path())
-        || !stage
-            .file_name()
-            .is_some_and(|s| s.to_string_lossy().starts_with(STAGE_PREFIX))
+    let stage = path.parent().ok_or_else(|| message("升级计划路径无效"))?;
+    if !path.ends_with("plan.json") || !plain_metadata(stage)?.is_dir() {
+        return Err(message("升级计划路径无效"));
+    }
+    let stage = stage.canonicalize()?;
+    if !stage
+        .file_name()
+        .is_some_and(|s| s.to_string_lossy().starts_with(STAGE_PREFIX))
     {
+        return Err(message("升级暂存目录无效"));
+    }
+    let mut plan: InstallPlan = read_record(&stage.join("plan.json"))?;
+    if !plan.app_dir.is_absolute() {
+        return Err(message("升级程序目录无效"));
+    }
+    plan.app_dir = plan.app_dir.canonicalize()?;
+    if stage.parent() != Some(plan.app_dir.as_path()) {
         return Err(message("升级暂存目录必须位于程序目录内"));
     }
     let payload = stage.join("payload");
-    if payload.canonicalize()?.parent() != Some(stage.as_path()) {
+    if !plain_metadata(&payload)?.is_dir()
+        || payload.canonicalize()?.parent() != Some(stage.as_path())
+    {
         return Err(message("升级内容路径无效"));
     }
     safe_executable_name(&plan.executable_name)?;
-    if plan.files.len() != 1 || plan.files[0].path != MAIN_EXE || !valid_hash(&plan.files[0].sha256)
-    {
-        return Err(message("升级计划只能替换主程序"));
-    }
+    Version::parse(&plan.version).map_err(|error| message(error.to_string()))?;
+    package_file(&plan.files)?;
     Ok((stage, plan))
-}
-
-fn rollback(applied: &mut Vec<AppliedFile>) -> std::result::Result<(), std::io::Error> {
-    let mut first_error = None;
-    for file in applied.drain(..).rev() {
-        if let Err(error) = fs::remove_file(&file.target)
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            first_error.get_or_insert(error);
-        }
-        if let Some(backup) = file.backup
-            && let Err(error) = fs::rename(backup, &file.target)
-        {
-            first_error.get_or_insert(error);
-        }
-    }
-    match first_error {
-        Some(error) => Err(error),
-        None => Ok(()),
-    }
 }
 
 fn install_transaction(
@@ -73,49 +70,54 @@ fn install_transaction(
     plan: &InstallPlan,
     verify: impl FnOnce(&Path) -> Result<()>,
 ) -> std::result::Result<(), InstallFailure> {
-    let prepare = || -> Result<()> {
-        verify_files(&stage.join("payload"), &plan.files)?;
-        ensure_plain_path(&plan.app_dir, &plan.executable_name)?;
+    let target = plan.app_dir.join(&plan.executable_name);
+    let backup = stage.join("backup").join(MAIN_EXE);
+    let payload = stage.join("payload");
+    let prepare = || -> Result<String> {
+        // The helper is an exact copy of the running EXE, made before the parent exited.
+        let original = executable_hash(&stage.join("runner.exe"))?;
+        if executable_hash(&target)? != original {
+            return Err(message("原程序已改变，已停止升级"));
+        }
+        // Never claim ownership of a backup from an earlier attempt.
         fs::create_dir(stage.join("backup"))?;
+        Ok(original)
+    };
+    let original = prepare().map_err(|error| InstallFailure {
+        message: error.to_string(),
+        restored: false,
+    })?;
+
+    let check_backup = || -> Result<()> {
+        if executable_hash(&backup)? != original {
+            return Err(message("升级备份校验失败"));
+        }
         Ok(())
     };
-    prepare().map_err(|error| InstallFailure {
-        message: error.to_string(),
-        restored: true,
-    })?;
-    let mut applied = Vec::new();
-    let operation = (|| -> Result<()> {
-        for file in &plan.files {
-            let target = plan.app_dir.join(&plan.executable_name);
-            let incoming = stage.join("payload").join(&file.path);
-            let backup = stage.join("backup").join(&file.path);
-            fs::create_dir_all(target.parent().unwrap())?;
-            let previous = if target.exists() {
-                fs::create_dir_all(backup.parent().unwrap())?;
-                fs::rename(&target, &backup)?;
-                Some(backup)
-            } else {
-                None
-            };
-            // Record before installing, so a failing rename restores the just-stashed file too.
-            applied.push(AppliedFile {
-                target: target.clone(),
-                backup: previous,
-            });
-            fs::rename(incoming, target)?;
-        }
-        verify(&plan.app_dir.join(&plan.executable_name))?;
+    let replace = || -> Result<()> {
+        // Keep the installed name present throughout replacement and rollback.
+        fs::copy(&target, &backup)?;
+        #[cfg(windows)]
+        copy_program_access(&target, &backup)?;
+        check_backup()?;
+        verify_files(&payload, &plan.files)?;
+        fs::rename(payload.join(MAIN_EXE), &target)?;
         Ok(())
-    })();
-    if let Err(error) = operation {
-        return match rollback(&mut applied) {
+    };
+    replace().map_err(|error| InstallFailure {
+        message: format!("替换程序失败：{error}"),
+        restored: executable_hash(&target).is_ok_and(|hash| hash == original),
+    })?;
+    if let Err(error) = verify(&target) {
+        let restore = check_backup().and_then(|()| Ok(fs::rename(&backup, &target)?));
+        return match restore {
             Ok(()) => Err(InstallFailure {
                 message: format!("升级失败，已恢复旧版本：{error}"),
                 restored: true,
             }),
             Err(rollback_error) => Err(InstallFailure {
                 message: format!(
-                    "升级失败：{error}；恢复旧文件失败：{rollback_error}。备份保留在 {}",
+                    "升级失败：{error}；恢复旧文件失败：{rollback_error}。请检查暂存目录 {}",
                     stage.display()
                 ),
                 restored: false,
@@ -235,16 +237,20 @@ pub fn launch_installer(staged: StagedUpdate, parent_pid: u32, restart: bool) ->
     let plan_path = staged.write_plan(parent_pid, restart)?;
     let source = staged.app_dir.join(&staged.executable_name);
     let runner = staged.directory.path().join("runner.exe");
-    fs::copy(&source, &runner)?;
+    let mut helper = fs::File::create_new(&runner)?;
+    std::io::copy(&mut fs::File::open(&source)?, &mut helper)?;
+    drop(helper);
     #[cfg(windows)]
     {
+        let payload = staged.directory.path().join("payload");
+        let incoming = payload.join(MAIN_EXE);
+        if !plain_metadata(&payload)?.is_dir() || !plain_metadata(&incoming)?.is_file() {
+            return Err(message("升级内容路径无效"));
+        }
         copy_program_access(&source, &runner)?;
-        copy_program_access(
-            &source,
-            &staged.directory.path().join("payload").join(MAIN_EXE),
-        )?;
+        copy_program_access(&source, &incoming)?;
     }
-    let log = fs::File::create(staged.directory.path().join("installer.log"))?;
+    let log = fs::File::create_new(staged.directory.path().join("installer.log"))?;
     let child = hidden(Command::new(&runner).arg("--apply-update").arg(&plan_path))
         .stdout(std::process::Stdio::from(log.try_clone()?))
         .stderr(std::process::Stdio::from(log))
@@ -256,7 +262,11 @@ pub fn launch_installer(staged: StagedUpdate, parent_pid: u32, restart: bool) ->
 
 pub fn apply_plan(path: &Path) -> Result<Receipt> {
     let (stage, plan) = read_plan(path)?;
+    if std::env::current_exe()?.canonicalize()? != stage.join("runner.exe") {
+        return Err(message("升级助手与暂存目录不符"));
+    }
     wait_process(plan.parent_pid)?;
+    let mut result = fs::File::create_new(stage.join("result.json"))?;
     let outcome = install_transaction(&stage, &plan, |exe| {
         let mut child =
             hidden(Command::new(exe).arg("--verify-install").arg(&plan.version)).spawn()?;
@@ -274,16 +284,16 @@ pub fn apply_plan(path: &Path) -> Result<Receipt> {
             message: error.message,
         },
     };
-    fs::write(
-        stage.join("result.json"),
-        serde_json::to_vec_pretty(&receipt)?,
-    )?;
+    result.write_all(&serde_json::to_vec_pretty(&receipt)?)?;
+    drop(result);
     if plan.restart && receipt.can_cleanup {
         Command::new(plan.app_dir.join(&plan.executable_name))
             .arg("--finish-update")
             .arg(&stage)
             .arg(std::process::id().to_string())
             .current_dir(&plan.app_dir)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .spawn()?;
     }
     Ok(receipt)
@@ -291,12 +301,23 @@ pub fn apply_plan(path: &Path) -> Result<Receipt> {
 
 pub fn finish_update(stage: &Path, helper_pid: u32, app_dir: &Path) -> Result<String> {
     let (stage, plan) = read_plan(&stage.join("plan.json"))?;
-    if plan.app_dir.canonicalize()? != app_dir.canonicalize()? {
+    if plan.app_dir != app_dir.canonicalize()? {
         return Err(message("升级清理目录与当前程序不符"));
     }
     wait_process(helper_pid)?;
-    let receipt: Receipt = serde_json::from_slice(&fs::read(stage.join("result.json"))?)?;
+    let receipt: Receipt = read_record(&stage.join("result.json"))?;
     if receipt.can_cleanup {
+        let expected = if receipt.success {
+            plan.files[0].sha256.clone()
+        } else {
+            executable_hash(&stage.join("runner.exe"))?
+        };
+        if executable_hash(&plan.app_dir.join(&plan.executable_name))? != expected {
+            return Err(message(format!(
+                "当前程序已改变，备份保留在 {}",
+                stage.display()
+            )));
+        }
         fs::remove_dir_all(stage)?;
     }
     Ok(receipt.message)
@@ -316,6 +337,7 @@ mod tests {
         fs::write(app.path().join("output.pdf"), b"user output").unwrap();
         let executable_name = "合票 工具.exe".to_owned();
         fs::write(app.path().join(&executable_name), b"old executable").unwrap();
+        fs::write(stage.path().join("runner.exe"), b"old executable").unwrap();
         let incoming = stage.path().join("payload").join(MAIN_EXE);
         fs::write(&incoming, b"new executable").unwrap();
         let plan = InstallPlan {
@@ -371,6 +393,90 @@ mod tests {
             b"old executable"
         );
     }
+
+    #[test]
+    fn stale_update_cannot_replace_or_restart_a_changed_program() {
+        let (app, stage, plan) = fixture();
+        let target = app.path().join(&plan.executable_name);
+        fs::write(&target, b"installed by another instance").unwrap();
+        let failure = install_transaction(stage.path(), &plan, |_| Ok(()))
+            .err()
+            .unwrap();
+        assert!(!failure.restored);
+        assert_eq!(fs::read(target).unwrap(), b"installed by another instance");
+    }
+
+    #[test]
+    fn retry_never_grants_cleanup_for_an_earlier_backup() {
+        let (_app, stage, plan) = fixture();
+        let backup = stage.path().join("backup");
+        fs::create_dir(&backup).unwrap();
+        fs::write(backup.join(MAIN_EXE), b"earlier backup").unwrap();
+        let failure = install_transaction(stage.path(), &plan, |_| Ok(()))
+            .err()
+            .unwrap();
+        assert!(!failure.restored);
+        assert_eq!(fs::read(backup.join(MAIN_EXE)).unwrap(), b"earlier backup");
+    }
+
+    #[test]
+    fn failed_restore_does_not_delete_the_remaining_program() {
+        for missing in [true, false] {
+            let (app, stage, plan) = fixture();
+            let failure = install_transaction(stage.path(), &plan, |_| {
+                let backup = stage.path().join("backup").join(MAIN_EXE);
+                if missing {
+                    fs::remove_file(backup)?;
+                } else {
+                    fs::write(backup, b"corrupt backup")?;
+                }
+                Err(message("verification failed"))
+            })
+            .err()
+            .unwrap();
+            assert!(!failure.restored);
+            assert_eq!(
+                fs::read(app.path().join(&plan.executable_name)).unwrap(),
+                b"new executable"
+            );
+        }
+    }
+
+    #[test]
+    fn oversized_or_misplaced_plan_is_rejected() {
+        let (_app, stage, plan) = fixture();
+        let mut bytes = serde_json::to_vec(&plan).unwrap();
+        let wrong = stage.path().join("other.json");
+        fs::write(&wrong, &bytes).unwrap();
+        assert!(read_plan(&wrong).is_err());
+        let path = stage.path().join("plan.json");
+        bytes.resize(1024 * 1024, b' ');
+        fs::write(&path, &bytes).unwrap();
+        assert!(read_plan(&path).is_err());
+    }
+
+    #[test]
+    fn cleanup_requires_the_verified_executable_to_still_be_present() {
+        let (app, stage, plan) = fixture();
+        assert!(install_transaction(stage.path(), &plan, |_| Ok(())).is_ok());
+        fs::write(
+            stage.path().join("plan.json"),
+            serde_json::to_vec(&plan).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            stage.path().join("result.json"),
+            br#"{"success":true,"can_cleanup":true,"message":"ok"}"#,
+        )
+        .unwrap();
+        fs::write(app.path().join(&plan.executable_name), b"other program").unwrap();
+        assert!(finish_update(stage.path(), 0, app.path()).is_err());
+        assert_eq!(
+            fs::read(stage.path().join("backup").join(MAIN_EXE)).unwrap(),
+            b"old executable"
+        );
+    }
+
     #[cfg(windows)]
     #[test]
     fn occupied_executable_is_left_intact() {
