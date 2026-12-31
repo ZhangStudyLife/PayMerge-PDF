@@ -157,9 +157,13 @@ fn png_resize(mut reader: Box<png::Reader<Input>>, target: (u32, u32)) -> Result
     Ok(image)
 }
 
-pub(super) fn draw(output: &mut Output, path: &Path, area: Rect) -> Result<()> {
+fn fitted(path: &Path, mut area: Rect, upscale: bool) -> Result<(Rect, RgbImage)> {
     let (source, size, orientation) = decoder(path)?;
     let (width, height) = oriented_size(size, orientation);
+    if !upscale {
+        area.width = area.width.min(width);
+        area.height = area.height.min(height);
+    }
     let rect = area.fit(f64::from(width), f64::from(height));
     let target = oriented_size((rect.width, rect.height), orientation);
     let image = match source {
@@ -176,6 +180,49 @@ pub(super) fn draw(output: &mut Output, path: &Path, area: Rect) -> Result<()> {
     // Rotating after the fit bounds any temporary buffer by the output slot size.
     let mut fitted = DynamicImage::ImageRgb8(image);
     fitted.apply_orientation(orientation);
-    output.image(rect, fitted.as_bytes())?;
+    Ok((rect, fitted.into_rgb8()))
+}
+
+pub(super) fn draw(output: &mut Output, path: &Path, area: Rect) -> Result<()> {
+    let (rect, image) = fitted(path, area, true)?;
+    output.image(rect, &image)?;
     Ok(())
+}
+
+/// Decode a white-backed, orientation-correct preview without enlarging small inputs.
+#[cfg(any(windows, test))]
+pub fn record_preview(path: &Path, max_width: u32, max_height: u32) -> Result<RgbImage> {
+    if !(1..=4096).contains(&max_width) || !(1..=4096).contains(&max_height) {
+        return Err(message("预览尺寸须在 1 至 4096 像素之间"));
+    }
+    let bounds = Rect {
+        x: 0,
+        y: 0,
+        width: max_width,
+        height: max_height,
+    };
+    fitted(path, bounds, false).map(|(_, image)| image)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_preserves_aspect_ratio_and_never_upscales_or_exposes_hidden_rgb() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("收据.png");
+        image::RgbaImage::from_pixel(25, 100, image::Rgba([255, 0, 0, 0]))
+            .save(&path)
+            .unwrap();
+        let full = record_preview(&path, 200, 200).unwrap();
+        assert_eq!(full.dimensions(), (25, 100));
+        assert!(full.iter().all(|&c| c == 255));
+        assert_eq!(
+            record_preview(&path, 12, 80).unwrap().dimensions(),
+            (12, 48)
+        );
+        assert!(record_preview(&path, 0, 100).is_err());
+        assert!(record_preview(&path, 4096, 4097).is_err());
+    }
 }

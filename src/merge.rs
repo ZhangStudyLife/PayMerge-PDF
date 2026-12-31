@@ -2,6 +2,9 @@ mod output;
 mod records;
 mod resample;
 
+#[cfg(any(windows, test))]
+pub use records::record_preview;
+
 use crate::{Result, message, pdf};
 use output::Output;
 use pdfium_render::prelude::*;
