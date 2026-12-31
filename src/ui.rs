@@ -549,7 +549,7 @@ mod tests {
     fn workspace_renders_regular_and_less_common_han_characters() {
         let context = egui::Context::default();
         view::configure_context(&context);
-        let _ = context.run_ui(egui::RawInput::default(), |ui| {
+        let mut output = context.run_ui(egui::RawInput::default(), |ui| {
             ui.fonts_mut(|fonts| {
                 for ch in "合票 ¥￥０→×龘喆".chars() {
                     assert!(
@@ -559,6 +559,7 @@ mod tests {
                 }
             });
         });
+        output.textures_delta.clear();
     }
 
     #[test]
