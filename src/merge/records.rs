@@ -1,18 +1,27 @@
 use super::{Output, Rect, resample};
 use crate::{Error, Result, message};
-use image::{
-    DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbImage, codecs::jpeg::JpegDecoder,
-    metadata::Orientation,
+use image::{DynamicImage, ImageFormat, ImageReader, RgbImage, metadata::Orientation};
+use std::{
+    fs::File,
+    io::{BufReader, Read},
+    path::Path,
 };
-use std::{fs::File, io::BufReader, path::Path};
+use zune_jpeg::{
+    JpegDecoder,
+    zune_core::{colorspace::ColorSpace, options::DecoderOptions},
+};
 
 const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_DECODE_BYTES: u64 = 256 * 1024 * 1024;
 type Input = BufReader<File>;
 
-enum Source {
-    Png(Box<png::Reader<Input>>),
-    Jpeg(JpegDecoder<Input>),
+enum Source<'a> {
+    Png(Box<png::Reader<&'a mut Input>>),
+    Jpeg(Box<JpegDecoder<&'a mut Input>>),
+}
+
+fn jpeg_error(error: zune_jpeg::errors::DecodeErrors) -> Error {
+    message(format!("无法读取 JPEG：{error}"))
 }
 
 fn png_error(error: png::DecodingError) -> Error {
@@ -27,13 +36,16 @@ fn check_size((w, h): (u32, u32)) -> Result<()> {
     Ok(())
 }
 
-fn decoder(path: &Path) -> Result<(Source, (u32, u32), Orientation)> {
+fn open(path: &Path) -> Result<Input> {
     let file = File::open(path)?;
-    // The JPEG decoder reads the whole encoded file before exposing dimensions.
     if file.metadata()?.len() > MAX_FILE_BYTES {
         return Err(message("单张截图不能超过 128 MiB"));
     }
-    let reader = ImageReader::new(BufReader::new(file)).with_guessed_format()?;
+    Ok(BufReader::new(file))
+}
+
+fn decoder(file: &mut Input) -> Result<(Source<'_>, (u32, u32), Orientation)> {
+    let reader = ImageReader::new(file).with_guessed_format()?;
     match reader.format() {
         Some(ImageFormat::Png) => {
             let mut options = png::DecodeOptions::default();
@@ -61,11 +73,39 @@ fn decoder(path: &Path) -> Result<(Source, (u32, u32), Orientation)> {
             Ok((Source::Png(Box::new(reader)), size, orientation))
         }
         Some(ImageFormat::Jpeg) => {
-            let mut reader = JpegDecoder::new(reader.into_inner())?;
-            let size = reader.dimensions();
+            let options = DecoderOptions::default()
+                .set_strict_mode(true)
+                .set_max_width(65_535)
+                .set_max_height(65_535)
+                .jpeg_set_out_colorspace(ColorSpace::RGB);
+            let mut reader = JpegDecoder::new_with_options(reader.into_inner(), options);
+            reader.decode_headers().map_err(jpeg_error)?;
+            let (w, h) = reader
+                .dimensions()
+                .ok_or_else(|| message("JPEG 图像尺寸无效"))?;
+            let size = (w as u32, h as u32);
             check_size(size)?;
-            let orientation = reader.orientation()?;
-            Ok((Source::Jpeg(reader), size, orientation))
+            let color = reader
+                .input_colorspace()
+                .ok_or_else(|| message("JPEG 颜色格式无效"))?;
+            match color {
+                ColorSpace::Luma => {
+                    reader.set_options(options.jpeg_set_out_colorspace(ColorSpace::Luma))
+                }
+                ColorSpace::RGB | ColorSpace::YCbCr | ColorSpace::CMYK | ColorSpace::YCCK => {}
+                _ => return Err(message("不支持此 JPEG 颜色格式")),
+            }
+            // Progressive JPEG also keeps 16-bit DCT coefficients between scans.
+            if w * h * color.num_components() * 2 > MAX_DECODE_BYTES as usize
+                && reader.info().is_some_and(|info| info.sof.is_progressive())
+            {
+                return Err(message("渐进式 JPEG 尺寸过大，请缩小图片后再试"));
+            }
+            let orientation = reader
+                .exif()
+                .and_then(|data| Orientation::from_exif_chunk(data))
+                .unwrap_or(Orientation::NoTransforms);
+            Ok((Source::Jpeg(Box::new(reader)), size, orientation))
         }
         _ => Err(message("截图须为 PNG 或 JPEG 图片")),
     }
@@ -86,7 +126,7 @@ fn oriented_size((width, height): (u32, u32), orientation: Orientation) -> (u32,
 }
 
 pub(super) fn dimensions(path: &Path) -> Result<(u32, u32)> {
-    let (_, size, orientation) = decoder(path)?;
+    let (_, size, orientation) = decoder(&mut open(path)?)?;
     Ok(oriented_size(size, orientation))
 }
 
@@ -107,7 +147,7 @@ fn flatten(row: &[u8], channels: usize, dst: &mut [u8]) {
     }
 }
 
-fn png_resize(mut reader: Box<png::Reader<Input>>, target: (u32, u32)) -> Result<RgbImage> {
+fn png_resize(mut reader: Box<png::Reader<&mut Input>>, target: (u32, u32)) -> Result<RgbImage> {
     let (width, height) = reader.info().size();
     let (color, depth) = reader.output_color_type();
     let channels = color.samples();
@@ -158,7 +198,8 @@ fn png_resize(mut reader: Box<png::Reader<Input>>, target: (u32, u32)) -> Result
 }
 
 fn fitted(path: &Path, mut area: Rect, upscale: bool) -> Result<(Rect, RgbImage)> {
-    let (source, size, orientation) = decoder(path)?;
+    let mut input = open(path)?;
+    let (source, size, orientation) = decoder(&mut input)?;
     let (width, height) = oriented_size(size, orientation);
     if !upscale {
         area.width = area.width.min(width);
@@ -168,11 +209,22 @@ fn fitted(path: &Path, mut area: Rect, upscale: bool) -> Result<(Rect, RgbImage)
     let target = oriented_size((rect.width, rect.height), orientation);
     let image = match source {
         Source::Png(reader) => png_resize(reader, target)?,
-        Source::Jpeg(decoder) => {
-            let image = DynamicImage::from_decoder(decoder)?.into_rgb8();
-            let mut rows = image.chunks_exact(size.0 as usize * 3);
+        Source::Jpeg(mut decoder) => {
+            let channels = decoder.output_colorspace().unwrap().num_components();
+            let image = decoder.decode().map_err(jpeg_error)?;
+            // The decoder can produce the last row even when EOI is missing.
+            // Check where this image ended, allowing optional trailing metadata.
+            drop(decoder);
+            input.seek_relative(-2)?;
+            let mut eoi = [0; 2];
+            input.read_exact(&mut eoi)?;
+            if eoi != [0xff, 0xd9] {
+                return Err(message("JPEG 图像数据不完整"));
+            }
+            let mut rows = image.chunks_exact(size.0 as usize * channels);
             resample::resize(size, target, &mut |dst| {
-                dst.copy_from_slice(rows.next().unwrap());
+                let row = rows.next().ok_or_else(|| message("JPEG 图像数据不完整"))?;
+                flatten(row, channels, dst);
                 Ok(())
             })?
         }

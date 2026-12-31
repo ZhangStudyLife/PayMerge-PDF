@@ -14,8 +14,9 @@ desktop = ["dep:eframe", "dep:rfd", "dep:getopts"]
 [dependencies]
 getopts = { version = "0.2", optional = true }
 time = { version = "0.3", default-features = false }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "ico"] }
+image = { version = "0.25", default-features = false, features = ["png", "ico"] }
 png = "0.18"
+zune-jpeg = "0.5"
 # PDFium 8244 retains the complete 8179 API exposed by pdfium-render 0.9.8.
 pdfium-render = { version = "=0.9.8", default-features = false, features = ["pdfium_8179", "image_025", "thread_safe"] }
 pathdiff = "0.2"

@@ -76,14 +76,16 @@ def check_merge_layout(call, root):
         assert image.getpixel((image.width * 3 // 4, image.height * 5 // 8))[1] > 240
         assert image.getpixel((image.width * 3 // 4, image.height * 7 // 8))[2] > 240
 
-    # Reject a corrupt IEND checksum even after rendering every pixel.
-    png = bytearray((root / "透明.png").read_bytes())
-    png[-1] ^= 1
-    (root / "透明.png").write_bytes(png)
+    # Reject a corrupt IEND checksum or absent JPEG end marker even after all pixels.
+    png = (root / "透明.png").read_bytes()
+    jpeg = (root / "旋转.jpg").read_bytes()
     output.write_bytes(b"original")
     before = set(root.iterdir())
-    assert call(args + ["--overwrite"], 1)["error"]["code"] == "merge_failed"
-    assert output.read_bytes() == b"original" and set(root.iterdir()) == before
+    for name, corrupt in [("透明.png", png[:-1] + b"\x00"), ("旋转.jpg", jpeg[:-2])]:
+        (root / name).write_bytes(corrupt)
+        assert call(args + ["--overwrite"], 1)["error"]["code"] == "merge_failed"
+        assert output.read_bytes() == b"original" and set(root.iterdir()) == before
+        (root / name).write_bytes(png if name.endswith(".png") else jpeg)
 
 
 def check_cli(exe, root):
