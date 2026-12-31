@@ -151,3 +151,70 @@ fn negative_currency_and_malformed_amounts_are_not_read_as_positive_totals() {
         );
     }
 }
+
+#[test]
+fn uppercase_totals_are_read_in_exact_cents() {
+    assert_eq!(
+        single("价税合计：壹佰圆整").amount.value(),
+        Some(&Money(10000))
+    );
+    for (words, cents) in [
+        ("零元整", 0),
+        ("伍分", 5),
+        ("贰角叁分", 23),
+        ("ⓧ贰拾圆整", 2000),
+        ("壹仟零贰元零叁分", 100203),
+        ("人民币壹拾万零贰仟元伍角整", 10_200_050),
+        ("壹亿零陆万零捌元柒角玖分", 10_006_000_879),
+        ("（负数）壹拾圆整", -1000),
+        ("负贰佰叁拾肆圓正", -23400),
+        ("负人民币伍元整", -500),
+    ] {
+        assert_eq!(
+            single(&format!("价税合计（大写）{words}")).amount.value(),
+            Some(&Money(cents)),
+            "{words}"
+        );
+    }
+}
+
+#[test]
+fn uppercase_and_decimal_totals_must_agree_including_sign() {
+    let data = single("价税合计（大写）负壹仟贰佰叁拾肆元伍角（小写）¥-1,234.50");
+    assert_eq!(data.amount.value(), Some(&Money(-123450)));
+    for (words, decimal) in [("壹拾圆整", "10.01"), ("（负数）壹拾圆整", "10.00")] {
+        let data = single(&format!("价税合计（大写）{words}（小写）¥{decimal}"));
+        assert!(matches!(data.amount, Recognition::Conflict(_)), "{words}");
+        assert!(crate::model::Review::from_invoice(&data).amount.is_empty());
+    }
+}
+
+#[test]
+fn incomplete_or_ambiguous_uppercase_totals_stay_missing() {
+    for text in [
+        "税额（大写）壹元整",
+        "不含税金额（小写）¥19.99",
+        "未税总金额：20.00",
+    ] {
+        assert_eq!(single(text).amount, Recognition::Missing, "{text}");
+    }
+    for words in [
+        "壹仟叁元整",
+        "壹佰贰拾拾元整",
+        "壹拾贰仟元整",
+        "壹万万元整",
+        "壹贰元整",
+        "伍元肆",
+        "玖元陆分整",
+        "壹元整贰",
+        "一百元整",
+        "壹元",
+        "整",
+    ] {
+        assert_eq!(
+            single(&format!("价税合计（大写）{words}")).amount,
+            Recognition::Missing,
+            "{words}"
+        );
+    }
+}

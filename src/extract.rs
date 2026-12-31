@@ -7,6 +7,7 @@ use pdfium_render::prelude::PdfPage;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+mod rmb;
 #[cfg(test)]
 mod tests;
 
@@ -79,9 +80,17 @@ impl Line<'_> {
             .filter_map(move |(i, part)| part.iter().map(|g| g.ch).eq(label.chars()).then_some(i))
     }
 
-    fn is_reference(&self, index: usize) -> bool {
+    fn is_reference(&self, index: usize, label: &str) -> bool {
         // A red invoice can mention the original blue invoice in its remarks.
         let before: String = self.glyphs[..index].iter().map(|g| g.ch).collect();
+        if matches!(label, "大写" | "小写" | "总金额" | "合计金额" | "应付金额")
+            && !before.contains("价税合计")
+            && ["税额", "不含税", "未税", "税前"]
+                .iter()
+                .any(|s| before.contains(s))
+        {
+            return true;
+        }
         before.ends_with('原')
             || ["备注", "蓝字", "原票", "原发票", "正数发票", "被冲红"]
                 .iter()
@@ -194,23 +203,26 @@ fn date(text: &str) -> Option<(String, &str)> {
     Some((date.to_string(), rest))
 }
 
-fn signed(text: &str) -> (bool, &str) {
-    for prefix in ["(负数)", "负数", "负", "-"] {
-        if let Some(rest) = text.strip_prefix(prefix) {
-            return (true, rest);
+// Allow the minus sign on either side of a single currency prefix.
+fn signed<'a>(text: &'a str, currency: &str) -> (bool, &'a str) {
+    let without_currency = text.strip_prefix(currency);
+    let body = without_currency.unwrap_or(text);
+    for sign in ["(负数)", "负数", "负", "-"] {
+        if let Some(rest) = body.strip_prefix(sign) {
+            let value = if without_currency.is_some() {
+                rest
+            } else {
+                rest.strip_prefix(currency).unwrap_or(rest)
+            };
+            return (true, value);
         }
     }
-    (false, text)
+    (false, body)
 }
 
 fn amount(text: &str) -> Option<(Money, &str)> {
     let text = text.strip_prefix("人民币").unwrap_or(text);
-    let (negative, text) = if let Some(rest) = text.strip_prefix('¥') {
-        signed(rest)
-    } else {
-        let (negative, rest) = signed(text);
-        (negative, rest.strip_prefix('¥').unwrap_or(rest))
-    };
+    let (negative, text) = signed(text, "¥");
     let (whole, fraction) = text.split_once('.')?;
     let mut groups = whole.split(',');
     let first = groups.next()?;
@@ -241,7 +253,7 @@ fn labelled<T>(
     for (row_index, row) in rows.iter().enumerate() {
         for label in labels {
             for start in row.anchors(label) {
-                if row.is_reference(start) {
+                if row.is_reference(start, label) {
                     continue;
                 }
                 found = true;
@@ -350,9 +362,16 @@ impl Candidates {
         self.has_text |= !rows.is_empty();
         labelled(&rows, &["发票号"], number, &mut self.number);
         labelled(&rows, &["开票日期"], date, &mut self.date);
+        // Keep both printed totals. Even a one-cent mismatch needs review.
+        let decimal = labelled(&rows, &["价税合计", "小写"], amount, &mut self.amount);
+        let uppercase = labelled(
+            &rows,
+            &["价税合计", "大写"],
+            rmb::uppercase,
+            &mut self.amount,
+        );
         // A missing tax-inclusive total must not fall through to a net subtotal.
-        if !labelled(&rows, &["价税合计", "小写"], amount, &mut self.amount)
-            && !rows.iter().any(|row| row.anchors("税额").next().is_some())
+        if !decimal && !uppercase && !rows.iter().any(|row| row.anchors("税额").next().is_some())
         {
             labelled(
                 &rows,
