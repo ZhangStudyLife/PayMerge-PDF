@@ -124,9 +124,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: PayMerge-PDF-release-preview
-          path: |
-            package/PayMerge-PDF-${{ env.TAG }}-windows-x64.*
-            ${{ runner.temp }}/notes.md
+          path: package/
           if-no-files-found: error
 
   release:
