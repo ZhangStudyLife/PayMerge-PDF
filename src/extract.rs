@@ -160,13 +160,31 @@ impl Line<'_> {
         let mut value = String::new();
         let mut previous = &self.glyphs[index + count - 1];
         for glyph in &self.glyphs[index + count..] {
-            if glyph.x - previous.x - previous.width > previous.height.max(glyph.height) * 2.0 {
+            // The seller label and value can be drawn in separate table cells.
+            let gap_limit = if value.is_empty() || value == ":" {
+                self.glyphs[index].height * 6.0
+            } else {
+                previous.height.max(glyph.height) * 2.0
+            };
+            if glyph.x - previous.x - previous.width > gap_limit {
                 break;
             }
             value.push(glyph.ch);
             previous = glyph;
         }
         value
+    }
+
+    fn company_label(&self, index: usize) -> bool {
+        // Standalone 名称 or part of the seller heading, never 项目名称 / 商品名称.
+        let Some(previous) = self.glyphs[..index].last() else {
+            return true;
+        };
+        let name = &self.glyphs[index];
+        name.x - previous.x - previous.width > name.height * 0.5
+            || matches!(previous.ch, '销' | '售' | '信' | '息' | ':')
+            || (previous.ch == '方'
+                && !(index >= 2 && matches!(self.glyphs[index - 2].ch, '购' | '买')))
     }
 }
 
@@ -345,14 +363,16 @@ fn labelled<T>(
 }
 
 fn seller_name(text: &str) -> Option<String> {
-    let mut value = text.trim_start_matches([':', '(', ')']).to_owned();
+    let mut value = text.trim_start_matches(':').to_owned();
     for stop in [
-        "统一社会",
-        "纳税人",
-        "识别号",
-        "税号",
-        "地址",
-        "电话",
+        "统一社会信用代码",
+        "纳税人识别号",
+        "识别号:",
+        "税号:",
+        "地址、电话:",
+        "地址:",
+        "电话:",
+        "开户行及账号:",
         "名称:",
     ] {
         if let Some(index) = value.find(stop) {
@@ -403,7 +423,7 @@ fn sellers(rows: &[Line]) -> Vec<String> {
             .iter()
             .filter(|row| (row.y - y).abs() < row.height * 8.0)
             .flat_map(|row| row.anchors("名称").map(move |i| (row, i)))
-            .filter(|(row, i)| row.glyphs[*i].x >= x - 2.0)
+            .filter(|(row, i)| row.glyphs[*i].x >= x - 2.0 && row.company_label(*i))
             .min_by(|(a, ia), (b, ib)| {
                 ((a.y - y).abs() + (a.glyphs[*ia].x - x).abs() * 0.1)
                     .total_cmp(&((b.y - y).abs() + (b.glyphs[*ib].x - x).abs() * 0.1))

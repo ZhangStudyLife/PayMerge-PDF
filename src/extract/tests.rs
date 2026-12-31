@@ -45,6 +45,26 @@ fn offsets_and_short_glyphs_cannot_split_one_seller_baseline() {
 }
 
 #[test]
+fn seller_excludes_item_headings_and_preserves_names_containing_phone() {
+    for label in [
+        "项目名称：合成零件商品",
+        "商品名称规格型号数量",
+        "服务名称：长途运输服务",
+    ] {
+        let data = invoice(&[("销售方", 100.0, 45.0), (label, 120.0, 80.0)]);
+        assert_eq!(data.seller, Recognition::Missing, "{label}");
+    }
+    let data = invoice(&[
+        ("销售方名称：", 100.0, 80.0),
+        ("合成电话设备有限公司 电话：12345678", 190.0, 80.0),
+    ]);
+    assert_eq!(
+        data.seller.value().map(String::as_str),
+        Some("合成电话设备有限公司")
+    );
+}
+
+#[test]
 fn empty_or_malformed_fields_do_not_capture_neighbouring_values() {
     for text in [
         "发票号码：订单号：12345678",
