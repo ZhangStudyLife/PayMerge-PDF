@@ -59,11 +59,19 @@ fn lines(page: &mut PageText) -> Vec<Line<'_>> {
     let mut output = Vec::new();
     while let Some(first) = remaining.first() {
         let y = first.y;
-        let height = first.height.max(1.0);
-        let count = 1 + remaining[1..]
-            .iter()
-            .take_while(|g| (y - g.y).abs() <= (height.min(g.height) * 0.6).max(3.0))
-            .count();
+        // Keep an entire baseline together. Using individual ink heights here
+        // can split a name at its colon when a vertical heading sits nearby.
+        let mut height = 0.0;
+        let mut count = 0;
+        for baseline in remaining.chunk_by(|a, b| a.y == b.y) {
+            let tallest = baseline.iter().map(|g| g.height).fold(1.0, f32::max);
+            if count == 0 {
+                height = tallest;
+            } else if (y - baseline[0].y).abs() > (height.min(tallest) * 0.6).max(3.0) {
+                break;
+            }
+            count += baseline.len();
+        }
         let (glyphs, rest) = remaining.split_at_mut(count);
         glyphs.sort_unstable_by(|a, b| a.x.total_cmp(&b.x));
         output.push(Line { glyphs, y, height });

@@ -1,6 +1,6 @@
 use super::*;
 
-fn invoice(rows: &[(&str, f32, f32)]) -> InvoiceData {
+fn page(rows: &[(&str, f32, f32)]) -> PageText {
     let mut glyphs = Vec::new();
     for &(text, x, y) in rows {
         glyphs.extend(text.chars().enumerate().map(|(i, ch)| Glyph {
@@ -11,11 +11,37 @@ fn invoice(rows: &[(&str, f32, f32)]) -> InvoiceData {
             height: 10.0,
         }));
     }
-    from_pages(&[PageText { glyphs }])
+    PageText { glyphs }
+}
+
+fn invoice(rows: &[(&str, f32, f32)]) -> InvoiceData {
+    from_pages(&[page(rows)])
 }
 
 fn single(text: &str) -> InvoiceData {
     invoice(&[(text, 0.0, 0.0)])
+}
+
+#[test]
+fn offsets_and_short_glyphs_cannot_split_one_seller_baseline() {
+    let mut page = page(&[
+        ("销", 0.0, 10.0),
+        ("名称：合成测试有限公司", 25.0, 15.0),
+        ("售", 0.0, 25.0),
+    ]);
+    page.glyphs
+        .iter_mut()
+        .find(|g| g.ch == '：')
+        .unwrap()
+        .height = 1.0;
+    for _ in 0..page.glyphs.len() {
+        page.glyphs.rotate_left(1);
+        let data = from_pages(std::slice::from_ref(&page));
+        assert_eq!(
+            data.seller.value().map(String::as_str),
+            Some("合成测试有限公司")
+        );
+    }
 }
 
 #[test]
