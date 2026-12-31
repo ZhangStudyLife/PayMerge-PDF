@@ -138,6 +138,8 @@ pub struct InvoiceData {
     pub has_text: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ocr: Option<OcrStatus>,
+    #[serde(default)]
+    pub invoice_qr: bool,
     pub number: Recognition<String>,
     pub date: Recognition<String>,
     pub amount: Recognition<Money>,
@@ -146,7 +148,10 @@ pub struct InvoiceData {
 
 impl InvoiceData {
     pub fn needs_review(&self) -> bool {
-        self.ocr.is_some() || self.number.value().is_none() || self.amount.value().is_none()
+        self.ocr.is_some()
+            || self.invoice_qr
+            || self.number.value().is_none()
+            || self.amount.value().is_none()
     }
 }
 

@@ -4,6 +4,7 @@ use crate::{
     Result, message,
     model::{InvoiceData, OcrStatus},
 };
+use image::GrayImage;
 use pdfium_render::prelude::PdfPageRenderRotation as Rotation;
 use pdfium_render::prelude::*;
 use std::{cell::OnceCell, path::Path};
@@ -20,6 +21,7 @@ pub(super) fn extract(path: &Path) -> Result<InvoiceData> {
     let engine = OnceCell::new();
     let mut candidates = Candidates::default();
     let mut status = None;
+    let mut invoice_qr = false;
     visit_pages(path, |page, text| {
         let empty = text.glyphs.is_empty();
         let counts = (candidates.number.len(), candidates.amount.len());
@@ -29,18 +31,10 @@ pub(super) fn extract(path: &Path) -> Result<InvoiceData> {
         {
             return;
         }
-        let current = match engine.get_or_init(Engine::new) {
-            None => OcrStatus::Unavailable,
-            Some(engine) => match engine.read(page) {
-                Ok(fields) => {
-                    candidates.number.extend(fields.number);
-                    candidates.amount.extend(fields.amount);
-                    candidates.date.extend(fields.date);
-                    candidates.seller.extend(fields.seller);
-                    OcrStatus::Used
-                }
-                Err(_) => OcrStatus::Failed,
-            },
+        let local = engine.get_or_init(Engine::new).as_ref();
+        let current = match read_scan(page, local, &mut candidates, &mut invoice_qr) {
+            Ok(status) => status,
+            Err(_) => OcrStatus::Failed,
         };
         status = Some(match status {
             Some(previous) if previous != current => OcrStatus::Partial,
@@ -49,6 +43,7 @@ pub(super) fn extract(path: &Path) -> Result<InvoiceData> {
     })?;
     let mut data = candidates.finish();
     data.ocr = status;
+    data.invoice_qr = invoice_qr;
     Ok(data)
 }
 
@@ -98,7 +93,8 @@ impl Engine {
         })
     }
 
-    fn read(&self, page: &PdfPage<'_>) -> Result<Candidates> {
+    fn read(&self, page: &PdfPage<'_>, first: GrayImage) -> Result<Candidates> {
+        let mut first = Some(first);
         let orientations = if page.width() < page.height() {
             [
                 Rotation::None,
@@ -115,7 +111,11 @@ impl Engine {
             ]
         };
         for rotation in orientations {
-            let text = self.scan(page, rotation, self.max_side)?;
+            let image = match first.take() {
+                Some(image) => image,
+                None => render(page, rotation, self.max_side)?,
+            };
+            let text = self.recognize(image)?;
             let labels: String = text
                 .glyphs
                 .iter()
@@ -143,7 +143,7 @@ impl Engine {
             // page at a second resolution instead of substituting guessed digits.
             fields.number.retain(|s| matches!(s.len(), 8 | 20));
             if fields.number.is_empty() || fields.amount.is_empty() {
-                let second = self.scan(page, rotation, self.max_side.min(1754))?;
+                let second = self.recognize(render(page, rotation, self.max_side.min(1754))?)?;
                 let mut retry = Candidates::default();
                 retry.add_fields(second);
                 fields.number.extend(
@@ -165,46 +165,12 @@ impl Engine {
         Ok(Candidates::default())
     }
 
-    fn scan(&self, page: &PdfPage<'_>, rotation: Rotation, long_side: i32) -> Result<PageText> {
-        let (mut w, mut h) = (page.width().value, page.height().value);
-        if matches!(rotation, Rotation::Degrees90 | Rotation::Degrees270) {
-            std::mem::swap(&mut w, &mut h);
-        }
-        if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
-            return Err(message("扫描页尺寸无效"));
-        }
-        // Align the gray row to four bytes so WinRT and PDFium agree on stride.
-        let edge = long_side as f32;
-        let width = (w / w.max(h) * edge).round() as i32 & !3;
-        let height = (h / w.max(h) * edge).round() as i32;
-        if width < 4 || height < 1 {
-            return Err(message("扫描页比例无效"));
-        }
-        let mut pixels = vec![0; (width * height) as usize];
-        {
-            let mut bitmap =
-                PdfBitmap::from_bytes(width, height, PdfBitmapFormat::Gray, &mut pixels)?;
-            page.render_into_bitmap_with_config(
-                &mut bitmap,
-                &PdfRenderConfig::new()
-                    .set_fixed_size(width, height)
-                    .rotate(rotation, false)
-                    // PDFium leaves Gray8 bitmaps white with the default RGB swap.
-                    .set_reverse_byte_order(false)
-                    .use_grayscale_rendering(true)
-                    .limit_render_image_cache_size(true),
-            )?;
-        }
-        self.recognize(pixels, width, height)
-            .map_err(|err| message(err.to_string()))
+    fn recognize(&self, pixels: GrayImage) -> Result<PageText> {
+        self.words(pixels).map_err(|err| message(err.to_string()))
     }
 
-    fn recognize(
-        &self,
-        pixels: Vec<u8>,
-        width: i32,
-        height: i32,
-    ) -> windows::core::Result<PageText> {
+    fn words(&self, pixels: GrayImage) -> windows::core::Result<PageText> {
+        let (width, height) = (pixels.width() as i32, pixels.height() as i32);
         let image = {
             let writer = DataWriter::new()?;
             writer.WriteBytes(&pixels)?;
@@ -257,4 +223,55 @@ impl Engine {
         }
         Ok(PageText { glyphs })
     }
+}
+
+fn read_scan(
+    page: &PdfPage<'_>,
+    engine: Option<&Engine>,
+    values: &mut Candidates,
+    invoice_qr: &mut bool,
+) -> Result<OcrStatus> {
+    let image = render(page, Rotation::None, engine.map_or(2480, |e| e.max_side))?;
+    *invoice_qr |= super::qr::read(&image, values);
+    let Some(engine) = engine else {
+        return Ok(OcrStatus::Unavailable);
+    };
+    let fields = engine.read(page, image)?;
+    values.number.extend(fields.number);
+    values.amount.extend(fields.amount);
+    values.date.extend(fields.date);
+    values.seller.extend(fields.seller);
+    Ok(OcrStatus::Used)
+}
+
+fn render(page: &PdfPage<'_>, rotation: Rotation, long_side: i32) -> Result<GrayImage> {
+    let (mut w, mut h) = (page.width().value, page.height().value);
+    if matches!(rotation, Rotation::Degrees90 | Rotation::Degrees270) {
+        std::mem::swap(&mut w, &mut h);
+    }
+    if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+        return Err(message("扫描页尺寸无效"));
+    }
+    // Align the gray row to four bytes so WinRT and PDFium agree on stride.
+    let edge = long_side as f32;
+    let width = (w / w.max(h) * edge).round() as i32 & !3;
+    let height = (h / w.max(h) * edge).round() as i32;
+    if width < 4 || height < 1 {
+        return Err(message("扫描页比例无效"));
+    }
+    let mut pixels = GrayImage::new(width as u32, height as u32);
+    {
+        let mut bitmap = PdfBitmap::from_bytes(width, height, PdfBitmapFormat::Gray, &mut pixels)?;
+        page.render_into_bitmap_with_config(
+            &mut bitmap,
+            &PdfRenderConfig::new()
+                .set_fixed_size(width, height)
+                .rotate(rotation, false)
+                // PDFium leaves Gray8 bitmaps white with the default RGB swap.
+                .set_reverse_byte_order(false)
+                .use_grayscale_rendering(true)
+                .limit_render_image_cache_size(true),
+        )?;
+    }
+    Ok(pixels)
 }

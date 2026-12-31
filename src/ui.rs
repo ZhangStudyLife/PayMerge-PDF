@@ -517,6 +517,7 @@ mod tests {
             page_count: 1,
             has_text: true,
             ocr: None,
+            invoice_qr: false,
             number: Recognition::Recognized("00000000000000001234".into()),
             amount: Recognition::Recognized(Money(1230)),
             date: Recognition::Recognized("2026-11-20".into()),

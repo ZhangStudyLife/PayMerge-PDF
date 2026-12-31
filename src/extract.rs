@@ -9,6 +9,8 @@ use std::path::Path;
 
 #[cfg(windows)]
 mod ocr;
+#[cfg(windows)]
+mod qr;
 mod rmb;
 #[cfg(test)]
 mod tests;
@@ -489,6 +491,7 @@ impl Candidates {
             page_count: self.page_count,
             has_text: self.has_text,
             ocr: None,
+            invoice_qr: false,
             number: Recognition::from_candidates(self.number),
             date: Recognition::from_candidates(self.date),
             amount: Recognition::from_candidates(self.amount),

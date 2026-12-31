@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 
 from PIL import Image
 import pypdfium2
+from reportlab.graphics.barcode.qrencoder import QRCode, QRErrorCorrectLevel
 from reportlab.pdfgen import canvas
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
@@ -39,6 +40,27 @@ def check_scan(call, root, invoice):
     assert call(args, 1)["error"]["code"] == "review_required"
     assert not (root / "扫描合并.pdf").exists()
     assert call(args + ["--confirm"])["page_count"] == 1
+
+    # Invoice QR codes may encode a net amount. Never infer the gross amount
+    # from a code alone. Use only the identifiers, even without an OCR pack.
+    qr = QRCode(None, QRErrorCorrectLevel.M)
+    qr.addData("01,10,012345678901,00001234,82.20,20240229,00001234567890123456,AC4D,")
+    qr.make()
+    n = qr.getModuleCount()
+    image = Image.new("L", (n + 8, n + 8), 255)
+    for y in range(n):
+        for x in range(n):
+            if qr.isDark(y, x):
+                image.putpixel((x + 4, y + 4), 0)
+    pdf = canvas.Canvas(str(root / scan), pagesize=(600, 400))
+    pdf.drawImage(ImageReader(image.resize((450, 450), Image.Resampling.NEAREST)), 20, 260, 120, 120)
+    pdf.showPage()
+    pdf.save()
+    identified = call(inspect)
+    assert identified["invoice_qr"] and identified["requires_confirmation"], identified
+    assert identified["number"] == {"status": "recognized", "values": "00001234"}
+    assert identified["date"]["values"] == "2024-02-29"
+    assert identified["amount"]["status"] == "missing"
 
 
 def check_merge_layout(call, root):
