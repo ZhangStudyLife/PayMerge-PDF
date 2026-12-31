@@ -32,7 +32,7 @@ ureq = { version = "=3.6.1", default-features = false, features = ["native-tls-n
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 
 [target.'cfg(windows)'.dependencies]
-lzma-rust2 = { version = "0.27", default-features = false, features = ["std"] }
+ruzstd = { version = "0.9", default-features = false, features = ["std"] }
 quircs = "0.10"
 windows = { version = "0.62", features = ["Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_Streams", "Win32_System_WinRT"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Threading"] }
@@ -63,7 +63,7 @@ opt-level = "s"
 [profile.release.package.zlib-rs]
 opt-level = 3
 
-[profile.release.package.lzma-rust2]
+[profile.release.package.ruzstd]
 opt-level = 3
 
 [profile.release.package.zune-jpeg]

@@ -108,7 +108,7 @@ struct App {
     logo: Option<egui::TextureHandle>,
     app_dir: PathBuf,
     data_dir: PathBuf,
-    show_notices: bool,
+    notices: Option<view::Notices>,
     config: Config,
     draft: Config,
     draft_output: String,
@@ -181,7 +181,7 @@ impl App {
             agent_prompt: None,
             app_dir,
             data_dir,
-            show_notices: false,
+            notices: None,
             config,
             pdf: None,
             purchases: Vec::new(),
@@ -473,7 +473,7 @@ impl App {
                             )
                             .clicked()
                         {
-                            self.show_notices = true;
+                            self.notices = Some(view::Notices::load());
                         }
                     });
                 });
@@ -549,7 +549,7 @@ impl eframe::App for App {
         self.configuration(&context);
         self.agent_dialog(&context);
         self.record_dialog(&context);
-        view::notices_window(&context, &mut self.show_notices);
+        view::notices_window(&context, &mut self.notices);
         let pending = self.pdf.is_some()
             || !self.purchases.is_empty()
             || !self.payments.is_empty()

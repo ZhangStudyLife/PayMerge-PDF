@@ -523,35 +523,50 @@ pub(super) fn configure_context(context: &egui::Context) {
     context.set_global_style(style);
 }
 
-pub(super) fn notices_window(context: &egui::Context, open: &mut bool) {
-    if !*open {
-        return;
+pub(super) struct Notices {
+    text: String,
+    offsets: Vec<usize>,
+}
+
+impl Notices {
+    pub(super) fn load() -> Self {
+        let text = paymerge_pdf::bundle::notices().unwrap_or_else(|error| error.to_string());
+        let mut offsets = vec![0];
+        offsets.extend(text.match_indices('\n').map(|(i, _)| i + 1));
+        if offsets.last() != Some(&text.len()) {
+            offsets.push(text.len());
+        }
+        Self { text, offsets }
     }
-    static LINES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-    let lines = LINES.get_or_init(|| {
-        paymerge_pdf::bundle::notices()
-            .unwrap_or_else(|error| error.to_string())
-            .lines()
-            .map(str::to_owned)
-            .collect()
-    });
+}
+
+pub(super) fn notices_window(context: &egui::Context, notices: &mut Option<Notices>) {
+    let Some(Notices { text, offsets }) = notices.as_ref() else {
+        return;
+    };
+    let mut open = true;
     egui::Window::new("第三方许可")
-        .open(open)
+        .open(&mut open)
         .default_width(650.0)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .show(context, |ui| {
             egui::ScrollArea::both().max_height(420.0).show_rows(
                 ui,
                 16.0,
-                lines.len(),
+                offsets.len() - 1,
                 |ui, range| {
                     for index in range {
+                        let line =
+                            text[offsets[index]..offsets[index + 1]].trim_end_matches(['\n', '\r']);
                         ui.add(
-                            egui::Label::new(RichText::new(&lines[index]).monospace().size(11.0))
+                            egui::Label::new(RichText::new(line).monospace().size(11.0))
                                 .wrap_mode(egui::TextWrapMode::Extend),
                         );
                     }
                 },
             );
         });
+    if !open {
+        *notices = None;
+    }
 }

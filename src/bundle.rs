@@ -17,15 +17,18 @@ pub fn user_data_dir() -> Result<PathBuf> {
 }
 
 #[cfg(windows)]
-fn decoder(bytes: &[u8]) -> io::Result<lzma_rust2::LzmaReader<&[u8]>> {
-    lzma_rust2::LzmaReader::new_mem_limit(bytes, 5 * 1024, None)
+fn decoder(
+    bytes: &[u8],
+) -> Result<ruzstd::decoding::StreamingDecoder<&[u8], ruzstd::decoding::FrameDecoder>> {
+    ruzstd::decoding::StreamingDecoder::new_with_max_window_size(bytes, 4 << 20)
+        .map_err(|err| message(err.to_string()))
 }
 
 #[cfg(windows)]
 fn decode(bytes: &[u8]) -> Result<Vec<u8>> {
     let mut reader = decoder(bytes)?;
-    let len = u64::from_le_bytes(bytes[5..13].try_into().unwrap());
-    if len > 16 * 1024 * 1024 {
+    let len = reader.decoder.content_size();
+    if len == 0 || len > 16 * 1024 * 1024 {
         return Err(message("内嵌资源大小无效"));
     }
     let mut output = vec![0; len as usize];
@@ -35,17 +38,17 @@ fn decode(bytes: &[u8]) -> Result<Vec<u8>> {
 
 #[cfg(windows)]
 pub fn font_data() -> Vec<u8> {
-    decode(include_bytes!("../.cache/bundle/font.lzma")).expect("embedded font is valid")
+    decode(include_bytes!("../.cache/bundle/font.zst")).expect("embedded font is valid")
 }
 
 #[cfg(windows)]
 pub fn han_data() -> Vec<u8> {
-    decode(include_bytes!("../.cache/bundle/han.lzma")).expect("embedded Han font is valid")
+    decode(include_bytes!("../.cache/bundle/han.zst")).expect("embedded Han font is valid")
 }
 
 #[cfg(windows)]
 pub fn notices() -> Result<String> {
-    String::from_utf8(decode(include_bytes!("../.cache/bundle/notices.lzma"))?)
+    String::from_utf8(decode(include_bytes!("../.cache/bundle/notices.zst"))?)
         .map_err(|error| message(error.to_string()))
 }
 
@@ -76,7 +79,7 @@ fn materialize_pdfium(root: &std::path::Path) -> Result<PathBuf> {
         return Ok(directory);
     }
     let mut temporary = tempfile::NamedTempFile::new_in(&directory)?;
-    let mut library = decoder(include_bytes!("../.cache/bundle/pdfium.lzma"))?;
+    let mut library = decoder(include_bytes!("../.cache/bundle/pdfium.zst"))?;
     io::copy(&mut library, &mut temporary)?;
     temporary.flush()?;
     if crate::update::hash_file(temporary.path())? != EXPECTED.trim() {
