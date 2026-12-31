@@ -87,7 +87,7 @@ impl App {
     }
     pub(super) fn open_configuration(&mut self, mode: SettingsMode) {
         self.draft = self.config.clone();
-        self.draft_output = self.config.output_path_absolute.clone();
+        self.draft_output = self.config.output_for_edit(&self.app_dir);
         self.settings = Some(mode);
     }
     pub(super) fn panels(&mut self, ui: &mut egui::Ui) {
