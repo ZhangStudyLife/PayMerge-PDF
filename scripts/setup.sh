@@ -30,9 +30,9 @@ if [[ ! -x .tools/llvm-mingw/bin/x86_64-w64-mingw32-clang ]]; then
 fi
 for platform in linux win; do
     if [[ "$platform" == linux ]]; then
-        sha=e1c3ce6e270cb5e0c20816b379ad9f2c1309972697c505f508de92bf5e7d6659
+        sha=ad5d71bf468039425f6022ddcb1e4e30059dba4f5b72c65a22cd1f9b4d9aff44
     else
-        sha=9a964261760cff52570aabf038ab346d3a5034dd8b30d0d5fe8861235d356b8b
+        sha=10b05c6add7e0cdc5d675321b794215356c3ec48bff410c673d62a83538b798b
     fi
     archive="$PAYMERGE_ROOT/.cache/downloads/pdfium-$platform.tgz"
     download "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/$PAYMERGE_PDFIUM_VERSION/pdfium-$platform-x64.tgz" "$archive" "$sha"
