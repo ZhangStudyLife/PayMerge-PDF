@@ -4,7 +4,7 @@ use image::{
     imageops::{self, FilterType},
 };
 use pdfium_render::prelude::*;
-use std::path::Path;
+use std::{io, path::Path};
 
 const WIDTH: u32 = 2480;
 const HEIGHT: u32 = 3508;
@@ -161,23 +161,29 @@ pub fn merge_records<P: AsRef<Path>>(
         .chain(payments)
         .map(AsRef::as_ref)
         .collect();
-    if let Ok(destination) = output.canonicalize() {
-        for input in std::iter::once(invoice).chain(records.iter().copied()) {
-            if input.canonicalize().ok().as_ref() == Some(&destination) {
-                return Err(message("输出文件与输入文件相同，请选择其他输出目录"));
-            }
-        }
-    }
+    let output = std::path::absolute(output)?;
     let parent = output.parent().ok_or_else(|| message("输出文件路径无效"))?;
     if !parent.is_dir() {
         return Err(message("输出目录不存在"));
     }
+    if output.try_exists()? {
+        if !overwrite {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, "输出文件已存在").into());
+        }
+        let destination = output.canonicalize()?;
+        for input in std::iter::once(invoice).chain(records.iter().copied()) {
+            if input.canonicalize()? == destination {
+                return Err(message("输出文件与输入文件相同，请选择其他输出目录"));
+            }
+        }
+    }
     let engine = pdf::engine()?;
     let source = engine.load_pdf_from_file(invoice, None)?;
-    let count = source.pages().len() as usize;
-    if count == 0 {
+    let count = source.pages().len();
+    if count <= 0 {
         return Err(message("PDF 没有页面"));
     }
+    let count = count as usize;
     let mut document = engine.create_new_pdf()?;
     let mut index = 0;
     let mut created = 0;

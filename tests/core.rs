@@ -275,3 +275,28 @@ fn page_counts_preserve_v6_last_invoice_and_screenshots_sheet() {
         assert_eq!(paymerge_pdf::merge::output_page_count(invoices), expected);
     }
 }
+
+#[test]
+fn merge_protects_inputs_and_existing_outputs_before_rendering() {
+    use paymerge_pdf::{Error, merge::merge_invoice};
+    let dir = tempfile::tempdir().unwrap();
+    let invoice = dir.path().join("票.pdf");
+    let buy = dir.path().join("购.png");
+    let pay = dir.path().join("付.jpg");
+    for path in [&invoice, &buy, &pay] {
+        std::fs::write(path, b"original").unwrap();
+    }
+    for path in [&invoice, &buy, &pay] {
+        let alias = dir.path().join(".").join(path.file_name().unwrap());
+        let error = merge_invoice(&invoice, &buy, &pay, &alias, true).unwrap_err();
+        assert!(error.to_string().contains("输出文件与输入文件相同"));
+        assert_eq!(std::fs::read(path).unwrap(), b"original");
+    }
+    let output = dir.path().join("原报销.pdf");
+    std::fs::write(&output, b"existing").unwrap();
+    assert!(matches!(
+        merge_invoice(&invoice, &buy, &pay, &output, false),
+        Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::AlreadyExists
+    ));
+    assert_eq!(std::fs::read(output).unwrap(), b"existing");
+}
