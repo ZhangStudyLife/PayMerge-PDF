@@ -2190,6 +2190,7 @@ dependencies = [
  "quircs",
  "rfd",
  "ruzstd",
+ "same-file",
  "semver",
  "serde",
  "serde_json",

@@ -201,9 +201,10 @@ pub fn merge_records<P: AsRef<Path>>(
         if !overwrite {
             return Err(io::Error::new(io::ErrorKind::AlreadyExists, "输出文件已存在").into());
         }
-        let destination = output.canonicalize()?;
+        // Canonical path strings can still differ for two hard links to one file.
+        let destination = same_file::Handle::from_path(&output)?;
         for input in std::iter::once(invoice).chain(records.iter().copied()) {
-            if input.canonicalize()? == destination {
+            if same_file::Handle::from_path(input)? == destination {
                 return Err(message("输出文件与输入文件相同，请选择其他输出目录"));
             }
         }

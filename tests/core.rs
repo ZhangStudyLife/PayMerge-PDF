@@ -325,6 +325,11 @@ fn merge_protects_inputs_and_existing_outputs_before_rendering() {
         let error = merge_invoice(&invoice, &buy, &pay, &alias, true).unwrap_err();
         assert!(error.to_string().contains("输出文件与输入文件相同"));
         assert_eq!(std::fs::read(path).unwrap(), b"original");
+        let linked = path.with_extension("linked.pdf");
+        std::fs::hard_link(path, &linked).unwrap();
+        let error = merge_invoice(&invoice, &buy, &pay, &linked, true).unwrap_err();
+        assert!(error.to_string().contains("输出文件与输入文件相同"));
+        assert_eq!(std::fs::read(&linked).unwrap(), b"original");
     }
     let output = dir.path().join("原报销.pdf");
     std::fs::write(&output, b"existing").unwrap();
