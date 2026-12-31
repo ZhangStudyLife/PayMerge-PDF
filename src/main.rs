@@ -3,11 +3,27 @@
 mod cli;
 mod ui;
 
+/// Keep one version of the input stable while PDFium opens it for reading.
+/// The GUI releases this handle while the user reviews the invoice.
+fn hold_invoice(path: &std::path::Path) -> paymerge_pdf::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+    Ok(std::fs::File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(path)?)
+}
+
 fn main() {
     let args: Vec<_> = std::env::args_os().collect();
     if args.len() == 3 && args[1] == "--apply-update" {
-        let success = paymerge_pdf::update::apply_plan(std::path::Path::new(&args[2]))
-            .is_ok_and(|receipt| receipt.success);
+        let success = match paymerge_pdf::update::apply_plan(std::path::Path::new(&args[2])) {
+            Ok(receipt) => receipt.success,
+            Err(error) => {
+                eprintln!("升级失败：{error}");
+                false
+            }
+        };
         std::process::exit(if success { 0 } else { 1 });
     }
     if args.get(1).is_some_and(|arg| arg == "--verify-install") {

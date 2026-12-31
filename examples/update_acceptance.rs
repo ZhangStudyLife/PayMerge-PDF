@@ -4,12 +4,13 @@ fn main() -> paymerge_pdf::Result<()> {
     use paymerge_pdf::{message, update};
     use std::{fs, io::Write, path::PathBuf};
     let args: Vec<_> = std::env::args_os().collect();
-    if args.len() != 4 {
+    if !(4..=5).contains(&args.len()) || !matches!(args[3].to_str(), Some("local" | "github")) {
         return Err(message(
-            "usage: update_acceptance <single-exe> <isolated-root> <local|github>",
+            "usage: update_acceptance <single-exe> <isolated-root> <local|github> [previous-exe]",
         ));
     }
     let source = PathBuf::from(&args[1]);
+    let baseline = args.get(4).map(PathBuf::from);
     let root = PathBuf::from(&args[2]);
     fs::create_dir_all(&root)?;
     let data = PathBuf::from(
@@ -27,42 +28,46 @@ fn main() -> paymerge_pdf::Result<()> {
     let output = root.join("synthetic-output.pdf");
     fs::write(&output, b"synthetic reimbursement output")?;
     let verified_download = root.join("verified-download.exe");
+    let release = if args[3] == "github" {
+        let release = update::check_latest("7.1.0")?
+            .ok_or_else(|| message("Expected published single-file release"))?;
+        if release.version != update::CURRENT_VERSION {
+            return Err(message("Unexpected release version"));
+        }
+        Some(release)
+    } else {
+        None
+    };
+    // A signed public release can legitimately differ from the local build.
+    let expected = match &release {
+        Some(release) => release.sha256.clone(),
+        None => update::hash_file(&source)?,
+    };
     for fail in [false, true] {
         let app = tempfile::Builder::new()
             .prefix("合票 升级-")
             .tempdir_in(&root)?;
         let installed = app.path().join("合票 工具.exe");
-        fs::copy(&source, &installed)?;
-        update::copy_program_access(&source, &installed)?;
-        // A valid PE overlay makes the baseline distinct without changing its updater protocol.
-        fs::OpenOptions::new()
-            .append(true)
-            .open(&installed)?
-            .write_all(b"ACCEPTANCE_BASELINE_MARKER")?;
+        let previous = baseline.as_ref().unwrap_or(&source);
+        fs::copy(previous, &installed)?;
+        update::copy_program_access(previous, &installed)?;
+        if baseline.is_none() {
+            // A PE overlay distinguishes a self-update baseline without changing its protocol.
+            fs::OpenOptions::new()
+                .append(true)
+                .open(&installed)?
+                .write_all(b"ACCEPTANCE_BASELINE_MARKER")?;
+        }
         let before = update::hash_file(&installed)?;
+        assert_ne!(before, expected, "The baseline is identical to the update");
         println!(
             "single EXE baseline prepared; staging {}",
             if fail { "rollback" } else { "upgrade" }
         );
-        let mut staged = if args[3] == "github" && !fail {
-            let release = update::check_latest("7.1.0")?
-                .ok_or_else(|| message("Expected published single-file release"))?;
-            if release.version != update::CURRENT_VERSION {
-                return Err(message("Unexpected release version"));
-            }
-            update::download_update(&release, &installed, |_, _| {})?
-        } else {
-            update::stage_local_executable(
-                if args[3] == "github" {
-                    &verified_download
-                } else {
-                    &source
-                },
-                update::CURRENT_VERSION,
-                &installed,
-            )?
-        };
-        if args[3] == "github" && !fail {
+        let mut staged = if let Some(release) = &release
+            && !fail
+        {
+            let staged = update::download_update(release, &installed, |_, _| {})?;
             fs::copy(
                 staged
                     .directory
@@ -71,7 +76,18 @@ fn main() -> paymerge_pdf::Result<()> {
                     .join(update::MAIN_EXE),
                 &verified_download,
             )?;
-        }
+            staged
+        } else {
+            update::stage_local_executable(
+                if release.is_some() {
+                    &verified_download
+                } else {
+                    &source
+                },
+                update::CURRENT_VERSION,
+                &installed,
+            )?
+        };
         if fail {
             staged.version = "0.0.0".into();
         }
@@ -84,12 +100,8 @@ fn main() -> paymerge_pdf::Result<()> {
         assert_eq!(receipt["success"], !fail, "{receipt}");
         assert_eq!(receipt["can_cleanup"], true, "{receipt}");
         assert_eq!(
-            update::hash_file(&installed)?,
-            if fail {
-                before
-            } else {
-                update::hash_file(&source)?
-            }
+            &update::hash_file(&installed)?,
+            if fail { &before } else { &expected }
         );
         assert_eq!(
             fs::read(data.join("config.json"))?,
@@ -107,7 +119,7 @@ fn main() -> paymerge_pdf::Result<()> {
             "{notice}; renamed EXE, private settings and output verified; program directory contains one EXE"
         );
     }
-    if args[3] == "github" {
+    if release.is_some() {
         assert!(update::check_latest(update::CURRENT_VERSION)?.is_none());
     }
     println!("single-file updater acceptance passed");

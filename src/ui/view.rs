@@ -3,7 +3,7 @@ use super::*;
 const PAPER: Color32 = Color32::from_rgb(248, 246, 240);
 const LIGHT: Color32 = Color32::from_rgb(241, 239, 232);
 const LINE: Color32 = Color32::from_rgb(216, 211, 201);
-const SEAL: Color32 = Color32::from_rgb(153, 61, 47);
+pub(super) const SEAL: Color32 = Color32::from_rgb(153, 61, 47);
 
 fn brush_rule(ui: &mut egui::Ui) {
     let (rect, _) =
@@ -34,7 +34,9 @@ fn material_card(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
 
 fn file_label(ui: &mut egui::Ui, path: &Path) {
     ui.add(egui::Label::new(path.file_name().unwrap_or_default().to_string_lossy()).truncate())
-        .on_hover_text(path.display().to_string());
+        .on_hover_ui(|ui| {
+            ui.label(path.display().to_string());
+        });
 }
 
 fn record_card(ui: &mut egui::Ui, label: &str, files: &mut Vec<PathBuf>, enabled: bool) {
@@ -56,18 +58,29 @@ fn record_card(ui: &mut egui::Ui, label: &str, files: &mut Vec<PathBuf>, enabled
         });
         ui.add_space(8.0);
         let mut remove = None;
-        for (i, path) in files.iter().enumerate() {
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(enabled, egui::Button::new("×").frame(false))
-                    .on_hover_text("移除这张截图")
-                    .clicked()
-                {
-                    remove = Some(i);
+        let row_height = ui
+            .spacing()
+            .interact_size
+            .y
+            .max(ui.text_style_height(&egui::TextStyle::Body));
+        egui::ScrollArea::vertical()
+            .id_salt(label)
+            .max_height(3.0 * row_height + 2.0 * ui.spacing().item_spacing.y)
+            .min_scrolled_height(0.0)
+            .show_rows(ui, row_height, files.len(), |ui, visible| {
+                for i in visible {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(enabled, egui::Button::new("×").frame(false))
+                            .on_hover_text("移除这张截图")
+                            .clicked()
+                        {
+                            remove = Some(i);
+                        }
+                        file_label(ui, &files[i]);
+                    });
                 }
-                file_label(ui, path);
             });
-        }
         if let Some(i) = remove {
             files.remove(i);
         }
@@ -75,8 +88,9 @@ fn record_card(ui: &mut egui::Ui, label: &str, files: &mut Vec<PathBuf>, enabled
 }
 
 impl App {
-    fn can_output(&self) -> bool {
+    pub(super) fn can_output(&self) -> bool {
         !self.merging
+            && !self.checking_records
             && !self.extracting
             && !self.purchases.is_empty()
             && !self.payments.is_empty()
@@ -87,14 +101,14 @@ impl App {
     }
     pub(super) fn open_configuration(&mut self, mode: SettingsMode) {
         self.draft = self.config.clone();
-        self.draft_output = self.config.output_path_absolute.clone();
+        self.draft_output = self.config.output_for_edit(&self.app_dir);
         self.settings = Some(mode);
     }
     pub(super) fn panels(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(PAPER).inner_margin(30))
             .show(ui, |ui| {
-                if self.settings.is_some() {
+                if self.settings.is_some() || self.checking_records || self.record_check.is_some() {
                     ui.disable();
                 }
                 egui::Panel::bottom("output")
@@ -192,6 +206,9 @@ impl App {
                         self.clear();
                         self.set_status("", false);
                     }
+                    if !self.purchases.is_empty() || !self.payments.is_empty() {
+                        self.check_records_button(ui);
+                    }
                     if self.extracting {
                         ui.spinner();
                     }
@@ -222,13 +239,15 @@ impl App {
                 });
                 ui.add_space(26.0);
                 let enabled = self.data.is_some() && !self.extracting && !self.merging;
+                let generation = self.generation.load(Ordering::Relaxed);
                 ui.add_enabled_ui(enabled, |ui| {
                     ui.columns(2, |columns| {
                         let number =
                             columns[0].label(RichText::new("票号").size(12.0).color(MUTED));
-                        columns[0]
+                        let number = columns[0]
                             .add(
                                 egui::TextEdit::singleline(&mut self.review.number)
+                                    .id_salt(("invoice_number", generation))
                                     .desired_width(f32::INFINITY)
                                     .margin(egui::vec2(10.0, 9.0))
                                     .hint_text("—"),
@@ -236,30 +255,43 @@ impl App {
                             .labelled_by(number.id);
                         let amount =
                             columns[1].label(RichText::new("金额 / 元").size(12.0).color(MUTED));
-                        columns[1]
+                        let amount = columns[1]
                             .add(
                                 egui::TextEdit::singleline(&mut self.review.amount)
+                                    .id_salt(("invoice_amount", generation))
                                     .desired_width(f32::INFINITY)
                                     .font(egui::FontId::proportional(19.0))
                                     .margin(egui::vec2(10.0, 7.0))
                                     .hint_text("—"),
                             )
                             .labelled_by(amount.id);
+                        if number.changed() || amount.changed() {
+                            self.review.confirmed = false;
+                        }
                     });
                 });
                 if let Some(data) = &self.data {
-                    let uncertain = data.number.value().is_none() || data.amount.value().is_none();
-                    if uncertain {
+                    if data.needs_review() {
+                        use paymerge_pdf::model::OcrStatus;
                         ui.add_space(5.0);
                         ui.label(
-                            RichText::new(if data.has_text {
-                                "请核对金额与票号"
-                            } else {
-                                "图片发票，请补填金额与票号"
+                            RichText::new(match data.ocr {
+                                Some(OcrStatus::Used) => "已尝试本机 OCR，请核对票号、金额和正负号",
+                                Some(OcrStatus::Skipped) => "已跳过扫描页识别，请核对票号和金额",
+                                Some(OcrStatus::Unavailable) => {
+                                    "本机中文 OCR 不可用，请核对并补填票号和金额"
+                                }
+                                Some(OcrStatus::Failed | OcrStatus::Partial) => {
+                                    "扫描页未能全部识别，请核对并补填票号和金额"
+                                }
+                                None if !data.has_text => "图片发票，请补填金额与票号",
+                                None => "字段缺失或有冲突，请核对金额与票号",
                             })
                             .size(12.0)
                             .color(SEAL),
                         );
+                        conflict_label(ui, "票号", &data.number);
+                        conflict_label(ui, "金额（元）", &data.amount);
                         ui.checkbox(&mut self.review.confirmed, "已核对原件");
                     }
                     ui.add_space(9.0);
@@ -296,7 +328,8 @@ impl App {
              逐张运行以下命令，将占位符替换为实际值：\n\
              inspect --invoice \"<发票.pdf>\"\n\
              merge --invoice \"<发票.pdf>\" --purchase \"<购买截图>\" --payment \"<支付截图>\" --output-dir \"{output}\" --name \"{name}\" --student-id \"{student_id}\"\n\n\
-             多张截图就重复对应参数。票号或金额缺失、有冲突时让我核对，再用 --number、--amount（元）和 --confirm 补齐。读取 UTF-8 JSON，汇总生成的 PDF 路径和待处理项。",
+             多张截图就重复对应参数。需要核对实付时，可给 inspect 传入相同的截图参数。返回金额以分为单位，截图结果只供参考。\n\
+             若 requires_confirmation 为 true，先让我核对原件，必要时用 --number、--amount（元）补齐，确认后加 --confirm。仅读取本机文件，不上传材料。读取 UTF-8 JSON，汇总生成的 PDF 路径和待处理项。",
             exe.display()
         )
     }
@@ -308,7 +341,7 @@ impl App {
         let modal = egui::Modal::new(egui::Id::unique("agent_merge")).show(ctx, |ui| {
             ui.set_width(460.0);
             ui.heading("Agent 自动合并");
-            ui.label("复制后粘贴给能访问本机文件的 Agent，并告诉它材料所在目录。");
+            ui.label("提示词含姓名、学号和路径。请仅交给可信的本地 Agent。");
             ui.separator();
             egui::ScrollArea::vertical()
                 .max_height(270.0)
@@ -367,9 +400,12 @@ impl App {
                         )
                         .on_hover_text(&self.status);
                     } else if self.config.configured() {
-                        match self.config.output_directory(&self.app_dir) {
-                            Ok(folder) => {
-                                let label = if folder == self.app_dir {
+                        match self
+                            .output_hint
+                            .get_or_init(|| self.config.output_directory(&self.app_dir).ok())
+                        {
+                            Some(folder) => {
+                                let label = if folder == &self.app_dir {
                                     "当前目录".into()
                                 } else {
                                     folder
@@ -381,9 +417,11 @@ impl App {
                                 ui.label(
                                     RichText::new(format!("→ {label}")).size(11.0).color(MUTED),
                                 )
-                                .on_hover_text(folder.display().to_string());
+                                .on_hover_ui(|ui| {
+                                    ui.label(folder.display().to_string());
+                                });
                             }
-                            Err(_) => {
+                            None => {
                                 ui.label(RichText::new("保存位置无效").size(11.0).color(SEAL));
                             }
                         }
@@ -416,17 +454,36 @@ impl App {
     }
 }
 
+fn conflict_label<T: ToString>(ui: &mut egui::Ui, name: &str, field: &Recognition<T>) {
+    if let Recognition::Conflict(values) = field {
+        let mut candidates = values
+            .iter()
+            .take(4)
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("、");
+        if values.len() > 4 {
+            candidates.push('…');
+        }
+        ui.label(
+            RichText::new(format!("{name}候选  {candidates}"))
+                .size(12.0)
+                .color(SEAL),
+        );
+    }
+}
+
 pub(super) fn configure_context(context: &egui::Context) {
-    let mut fonts = egui::FontDefinitions::default();
-    fonts.font_data.insert(
-        "noto-sc".into(),
-        egui::FontData::from_owned(paymerge_pdf::bundle::font_data())
-            .tweak(egui::FontTweak {
-                coords: egui::epaint::text::VariationCoords::new([("wght", 400.0)]),
-                ..Default::default()
-            })
-            .into(),
-    );
+    use egui::epaint::text::{FallbackRequest, FontInsert};
+    use std::sync::{Arc, LazyLock};
+    static PRIMARY: LazyLock<egui::FontData> =
+        LazyLock::new(|| egui::FontData::from_owned(paymerge_pdf::bundle::font_data()));
+    static HAN: LazyLock<egui::FontData> =
+        LazyLock::new(|| egui::FontData::from_owned(paymerge_pdf::bundle::han_data()));
+    let mut fonts = egui::FontDefinitions::empty();
+    fonts
+        .font_data
+        .insert("noto-sc".into(), PRIMARY.clone().into());
     fonts
         .families
         .get_mut(&egui::FontFamily::Proportional)
@@ -446,6 +503,12 @@ pub(super) fn configure_context(context: &egui::Context) {
         vec!["ink".into(), "noto-sc".into()],
     );
     context.set_fonts(fonts);
+    context.add_font_provider(Arc::new(|request: &FallbackRequest<'_>| {
+        let first = request.cluster.chars().next()?;
+        (0x3400..=0x9fff)
+            .contains(&(first as u32))
+            .then(|| FontInsert::new("noto-sc-han", HAN.clone(), Vec::new()))
+    }));
     let mut style = (*context.global_style()).clone();
     style.visuals = egui::Visuals::light();
     style.visuals.override_text_color = Some(ACCENT);
@@ -480,35 +543,50 @@ pub(super) fn configure_context(context: &egui::Context) {
     context.set_global_style(style);
 }
 
-pub(super) fn notices_window(context: &egui::Context, open: &mut bool) {
-    if !*open {
-        return;
+pub(super) struct Notices {
+    text: String,
+    offsets: Vec<usize>,
+}
+
+impl Notices {
+    pub(super) fn load() -> Self {
+        let text = paymerge_pdf::bundle::notices().unwrap_or_else(|error| error.to_string());
+        let mut offsets = vec![0];
+        offsets.extend(text.match_indices('\n').map(|(i, _)| i + 1));
+        if offsets.last() != Some(&text.len()) {
+            offsets.push(text.len());
+        }
+        Self { text, offsets }
     }
-    static LINES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-    let lines = LINES.get_or_init(|| {
-        paymerge_pdf::bundle::notices()
-            .unwrap_or_else(|error| error.to_string())
-            .lines()
-            .map(str::to_owned)
-            .collect()
-    });
+}
+
+pub(super) fn notices_window(context: &egui::Context, notices: &mut Option<Notices>) {
+    let Some(Notices { text, offsets }) = notices.as_ref() else {
+        return;
+    };
+    let mut open = true;
     egui::Window::new("第三方许可")
-        .open(open)
+        .open(&mut open)
         .default_width(650.0)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .show(context, |ui| {
             egui::ScrollArea::both().max_height(420.0).show_rows(
                 ui,
                 16.0,
-                lines.len(),
+                offsets.len() - 1,
                 |ui, range| {
                     for index in range {
+                        let line =
+                            text[offsets[index]..offsets[index + 1]].trim_end_matches(['\n', '\r']);
                         ui.add(
-                            egui::Label::new(RichText::new(&lines[index]).monospace().size(11.0))
+                            egui::Label::new(RichText::new(line).monospace().size(11.0))
                                 .wrap_mode(egui::TextWrapMode::Extend),
                         );
                     }
                 },
             );
         });
+    if !open {
+        *notices = None;
+    }
 }

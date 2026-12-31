@@ -31,7 +31,6 @@ try {
         $outLog = Join-Path $runRoot ($artifact.target.name + '-stdout.txt')
         $errLog = Join-Path $runRoot ($artifact.target.name + '-stderr.txt')
         $arguments = @('--test-threads=1')
-        if ($Fixtures) { $arguments += '--include-ignored' }
         $testProcess = Start-Process -FilePath $executable -ArgumentList $arguments -WorkingDirectory $projectRoot -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput $outLog -RedirectStandardError $errLog
         $output = Get-Content -LiteralPath $outLog -Raw -Encoding UTF8
         Write-Output $output
@@ -40,7 +39,9 @@ try {
             throw ('Windows tests failed: ' + $artifact.target.name)
         }
         $matched = [Regex]::Match($output, 'test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored')
-        if (!$matched.Success) { throw 'Missing native test summary.' }
+        if (!$matched.Success -or [int]$matched.Groups[1].Value -eq 0 -or [int]$matched.Groups[3].Value -ne 0) {
+            throw 'Missing, empty or incomplete native test suite.'
+        }
         $summaries += [PSCustomObject]@{ target=$artifact.target.name; passed=[int]$matched.Groups[1].Value; failed=[int]$matched.Groups[2].Value; ignored=[int]$matched.Groups[3].Value }
     }
     [PSCustomObject]@{ tests=$summaries; fixtures_supplied=[bool]$Fixtures; method='native test executables; no computer use or OS input injection' } |

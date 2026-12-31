@@ -32,11 +32,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("inspect") if args.len() >= 3 => {
             let doc=pdf::engine()?.load_pdf_from_file(&args[2],None)?;
             let mut dimensions=Vec::new();
-            for (index,page) in doc.pages().iter().enumerate() {
+            for index in doc.pages().as_range() {
+                let page = doc.pages().get(index)?;
                 dimensions.push(json!([page.width().value,page.height().value]));
                 if let Some(directory)=args.get(3) {
                     fs::create_dir_all(directory)?;
-                    page.render_with_config(&PdfRenderConfig::new().set_target_width(1240))?.as_image()?.save(Path::new(directory).join(format!("page-{}.png",index+1)))?;
+                    let bitmap = page.render_with_config(&PdfRenderConfig::new()
+                        .set_target_width(1240).set_maximum_height(3508))?;
+                    image::save_buffer_with_format(
+                        Path::new(directory).join(format!("page-{}.png",index+1)),
+                        &bitmap.as_rgba_bytes(), bitmap.width() as u32, bitmap.height() as u32,
+                        image::ExtendedColorType::Rgba8, image::ImageFormat::Png,
+                    )?;
                 }
             }
             println!("{}",json!({"pages":dimensions}));

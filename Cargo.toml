@@ -1,6 +1,6 @@
 [package]
 name = "paymerge-pdf"
-version = "7.6.1"
+version = "7.7.0"
 edition = "2024"
 rust-version = "1.100"
 description = "ASC 实验室发票三合一桌面工具"
@@ -10,30 +10,38 @@ default-run = "paymerge-pdf"
 [features]
 default = ["desktop"]
 desktop = ["dep:eframe", "dep:rfd", "dep:getopts"]
+# Only generating the documentation PNGs requires a GPU renderer.
+previews = ["egui_kittest/wgpu"]
 
 [dependencies]
 getopts = { version = "0.2", optional = true }
-chrono = { version = "0.4", default-features = false, features = ["std"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "ico"] }
-pdfium-render = { version = "=0.9.5", default-features = false, features = ["pdfium_8125", "image_025", "thread_safe"] }
-regex = "1"
+time = { version = "0.3", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }
+png = "0.18"
+zune-jpeg = "0.5"
+# PDFium 8244 retains the complete 8179 API exposed by pdfium-render 0.9.8.
+pdfium-render = { version = "=0.9.8", default-features = false, features = ["pdfium_8179", "thread_safe"] }
 pathdiff = "0.2"
+same-file = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
 thiserror = "2"
-eframe = { version = "=0.37.0", optional = true, default-features = false, features = ["glow", "default_fonts", "clipboard", "links"] }
+eframe = { version = "=0.37.0", optional = true, default-features = false, features = ["glow", "clipboard", "links"] }
 rfd = { version = "0.18", optional = true, default-features = false }
 semver = "1"
 sha2 = "0.11"
-ureq = { version = "=3.5.2", default-features = false, features = ["rustls", "json"] }
-flate2 = "1"
+ureq = { version = "=3.6.1", default-features = false, features = ["native-tls-no-default"] }
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Console", "Win32_System_Threading"] }
+ruzstd = { version = "0.9", default-features = false, features = ["std"] }
+quircs = "0.10"
+windows = { version = "0.62", features = ["Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_Streams", "Win32_System_WinRT"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Threading"] }
 
 [target.'cfg(windows)'.dev-dependencies]
-egui_kittest = { version = "=0.37.0", features = ["wgpu", "snapshot"] }
+egui_kittest = { version = "=0.37.0", default-features = false }
 
 [[bin]]
 name = "paymerge-pdf"
@@ -50,3 +58,22 @@ lto = true
 codegen-units = 1
 strip = "symbols"
 debug = false
+
+# Keep the application and pixel/codec hot paths fast. Prefer smaller code for the UI.
+[profile.release.package."*"]
+opt-level = "s"
+
+[profile.release.package.zlib-rs]
+opt-level = 3
+
+[profile.release.package.ruzstd]
+opt-level = 3
+
+[profile.release.package.zune-jpeg]
+opt-level = 3
+
+[profile.release.package.png]
+opt-level = 3
+
+[profile.release.package.sha2]
+opt-level = 3

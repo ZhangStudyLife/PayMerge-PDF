@@ -121,31 +121,55 @@ cp -- "$exe" "package/$download_name"
     fi
     printf '[代码签名策略](https://github.com/%s/blob/%s/docs/code-signing.md)\n' "$GITHUB_REPOSITORY" "$TAG"
     changelog "${TAG#v}"
-} > "$RUNNER_TEMP/notes.md"
+} > package/notes.md
 
+# An asset ID only exists after uploading the draft. Clients can use the
+# direct download URL alone, so a preview needs no fabricated GitHub IDs.
+size=$(stat -c %s "$exe")
+digest="sha256:$(cut -d' ' -f1 "package/$download_name.sha256")"
+write_manifest() {
+    jq -en --arg tag "$TAG" --rawfile body package/notes.md --argjson id "$1" \
+        --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/PayMerge-PDF.exe" \
+        --arg digest "$digest" --argjson size "$size" '
+        select($size > 0 and $size <= 268435456 and ($digest | test("^sha256:[0-9a-f]{64}$"))) |
+        {tag_name: $tag, body: $body, assets: [
+            ({name: "PayMerge-PDF.exe", browser_download_url: $url, digest: $digest, size: $size}
+                + (if $id == null then {} else {id: $id} end))
+        ]}
+    ' > package/update.json
+}
+
+write_manifest null
 if [[ ${1:-} == --prepare-only ]]; then
     exit 0
 fi
 
 if [[ "$state" == new ]]; then
-    gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "合票 $TAG" --notes-file "$RUNNER_TEMP/notes.md"
+    gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "合票 $TAG" --notes-file package/notes.md
 else
-    gh release edit "$TAG" --title "合票 $TAG" --notes-file "$RUNNER_TEMP/notes.md"
+    gh release edit "$TAG" --title "合票 $TAG" --notes-file package/notes.md
 fi
 gh release upload "$TAG" "package/$download_name" "$exe#应用内自动更新专用" \
     "package/$download_name.sha256" "$sbom" --clobber
 id=$(gh release view "$TAG" --json databaseId --jq .databaseId)
-digest="sha256:$(cut -d' ' -f1 "package/$download_name.sha256")"
-gh api "repos/$GITHUB_REPOSITORY/releases/$id" |
-    jq -e --arg tag "$TAG" --arg digest "$digest" --argjson size "$(stat -c %s "$exe")" \
-        --arg download "$download_name" \
-        --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/PayMerge-PDF.exe" '
-        select(.draft and (.prerelease | not) and .tag_name == $tag and $size > 0 and $size <= 268435456) |
-        select(any(.assets[]; .name == $download and .digest == $digest and .size == $size)) |
-        {tag_name, body, assets: [.assets[] | select(.name == "PayMerge-PDF.exe") |
-            {id, name, browser_download_url: $url, digest, size}]} |
-        select((.assets | length) == 1 and (.assets[0].id | type == "number" and . > 0)
-            and .assets[0].digest == $digest and .assets[0].size == $size)
-    ' > "$RUNNER_TEMP/update.json"
-gh release upload "$TAG" "$RUNNER_TEMP/update.json" --clobber
+api="repos/$GITHUB_REPOSITORY/releases/$id"
+asset_id=$(gh api "$api" | jq -er '
+    [.assets[] | select(.name == "PayMerge-PDF.exe") | .id] |
+    select(length == 1) | .[0] | select(type == "number" and . > 0)')
+write_manifest "$asset_id"
+gh release upload "$TAG" package/update.json --clobber
+
+# Never make an incomplete draft public, including when resuming a failed run.
+draft=$(gh api "$api")
+jq -e --arg tag "$TAG" --arg sha "$GITHUB_SHA" --argjson id "$asset_id" '
+    .draft and (.prerelease | not) and .tag_name == $tag and .target_commitish == $sha and
+    any(.assets[]; .name == "PayMerge-PDF.exe" and .id == $id)
+' <<< "$draft" > /dev/null
+for file in "$exe" "package/$download_name" "package/$download_name.sha256" "$sbom" package/update.json; do
+    expected="sha256:$(sha256sum < "$file" | cut -d' ' -f1)"
+    jq -e --arg name "${file##*/}" --arg digest "$expected" --argjson size "$(stat -c %s "$file")" '
+        [.assets[] | select(.name == $name)] |
+        length == 1 and .[0].state == "uploaded" and .[0].digest == $digest and .[0].size == $size
+    ' <<< "$draft" > /dev/null || { echo "Asset verification failed: $file" >&2; exit 1; }
+done
 gh release edit "$TAG" --draft=false --latest
