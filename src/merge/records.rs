@@ -3,7 +3,7 @@ use crate::{Error, Result, message};
 use image::{DynamicImage, ImageFormat, ImageReader, RgbImage, metadata::Orientation};
 use std::{
     fs::File,
-    io::{BufReader, Read},
+    io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
     path::Path,
 };
 use zune_jpeg::{
@@ -17,7 +17,37 @@ type Input = BufReader<File>;
 
 enum Source<'a> {
     Png(Box<png::Reader<&'a mut Input>>),
-    Jpeg(Box<JpegDecoder<&'a mut Input>>),
+    Jpeg(Box<JpegDecoder<JpegInput<'a>>>),
+}
+
+// JPEG's entropy decoder frequently rewinds four bytes. A regular BufReader
+// seek drops the whole buffer each time and re-reads it from disk.
+struct JpegInput<'a>(&'a mut Input);
+
+impl Read for JpegInput<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl BufRead for JpegInput<'_> {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        self.0.fill_buf()
+    }
+    fn consume(&mut self, n: usize) {
+        self.0.consume(n)
+    }
+}
+
+impl Seek for JpegInput<'_> {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        if let SeekFrom::Current(offset) = pos {
+            self.0.seek_relative(offset)?;
+            self.0.stream_position()
+        } else {
+            self.0.seek(pos)
+        }
+    }
 }
 
 fn jpeg_error(error: zune_jpeg::errors::DecodeErrors) -> Error {
@@ -78,7 +108,7 @@ fn decoder(file: &mut Input) -> Result<(Source<'_>, (u32, u32), Orientation)> {
                 .set_max_width(65_535)
                 .set_max_height(65_535)
                 .jpeg_set_out_colorspace(ColorSpace::RGB);
-            let mut reader = JpegDecoder::new_with_options(reader.into_inner(), options);
+            let mut reader = JpegDecoder::new_with_options(JpegInput(reader.into_inner()), options);
             reader.decode_headers().map_err(jpeg_error)?;
             let (w, h) = reader
                 .dimensions()
