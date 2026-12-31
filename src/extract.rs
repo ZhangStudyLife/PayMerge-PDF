@@ -5,9 +5,11 @@ use crate::{
 };
 use chrono::NaiveDate;
 use pdfium_render::prelude::PdfPage;
-use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::{path::Path, sync::LazyLock};
+use std::path::Path;
+
+#[cfg(test)]
+mod tests;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Glyph {
@@ -40,6 +42,9 @@ fn normalized(c: char) -> char {
         '￥' => '¥',
         '，' => ',',
         '．' => '.',
+        '／' => '/',
+        '－' | '−' | '﹣' => '-',
+        '％' => '%',
         _ => c,
     }
 }
@@ -75,8 +80,58 @@ impl Line<'_> {
             .filter_map(move |(i, part)| part.iter().map(|g| g.ch).eq(label.chars()).then_some(i))
     }
 
-    fn after(&self, index: usize, count: usize) -> String {
-        self.glyphs[index + count..].iter().map(|g| g.ch).collect()
+    fn is_reference(&self, index: usize) -> bool {
+        // A red invoice can mention the original blue invoice in its remarks.
+        let before: String = self.glyphs[..index].iter().map(|g| g.ch).collect();
+        before.ends_with('原')
+            || ["备注", "蓝字", "原票", "原发票", "正数发票", "被冲红"]
+                .iter()
+                .any(|label| before.contains(label))
+    }
+
+    fn field(&self, start: usize, label: &str, next: Option<&Line<'_>>) -> String {
+        let mut end = start + label.chars().count();
+        if label == "发票号" && self.glyphs.get(end).is_some_and(|g| g.ch == '码') {
+            end += 1;
+        }
+        while self
+            .glyphs
+            .get(end)
+            .is_some_and(|g| matches!(g.ch, ':' | ')'))
+        {
+            end += 1;
+        }
+        let height = self.glyphs[start].height.max(1.0);
+        let cell = |glyphs: &[Glyph]| {
+            let count = glyphs
+                .windows(2)
+                .position(|g| g[1].x - g[0].x - g[0].width > height * 1.5)
+                .map_or(glyphs.len(), |i| i + 1);
+            glyphs[..count].iter().map(|g| g.ch).collect::<String>()
+        };
+        let direct = cell(&self.glyphs[end..]);
+        // Read below only for an empty cell or a row of column headings.
+        if !matches!(
+            direct.trim_end_matches(':'),
+            "" | "开票日期" | "发票号码" | "发票代码" | "校验码" | "价税合计"
+        ) {
+            return direct;
+        }
+        if let Some(next) = next
+            && next.y - self.y <= height * 2.2
+        {
+            let left = self.glyphs[start].x - height * 0.5;
+            let right = self.glyphs[end - 1].x + self.glyphs[end - 1].width;
+            let index = next.glyphs.partition_point(|g| g.x < left);
+            if let Some(first) = next.glyphs.get(index)
+                && first.x <= right + height * 2.0
+                && (index == 0
+                    || first.x - next.glyphs[index - 1].x - next.glyphs[index - 1].width > height)
+            {
+                return cell(&next.glyphs[index..]);
+            }
+        }
+        String::new()
     }
 
     fn name_after(&self, index: usize, count: usize) -> String {
@@ -93,64 +148,112 @@ impl Line<'_> {
     }
 }
 
-static NUMBER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:^|[^0-9A-Za-z])([0-9]{8,20})(?:[^0-9A-Za-z]|$)").unwrap());
-static DATE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"([0-9]{4})[-年/.]([0-9]{1,2})[-月/.]([0-9]{1,2})日?").unwrap());
-static AMOUNT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?:^|[^0-9A-Za-z])(-?[0-9][0-9,]*\.[0-9]{2})(?:[^0-9]|$)").unwrap()
-});
-
-fn numbers(text: &str) -> Vec<String> {
-    NUMBER
-        .captures_iter(text)
-        .map(|m| m[1].to_owned())
-        .collect()
+fn digits(text: &str) -> (&str, &str) {
+    text.split_at(text.bytes().take_while(u8::is_ascii_digit).count())
 }
 
-fn dates(text: &str) -> Vec<String> {
-    DATE.captures_iter(text)
-        .filter_map(|m| {
-            NaiveDate::from_ymd_opt(m[1].parse().ok()?, m[2].parse().ok()?, m[3].parse().ok()?)
-                .map(|date| date.format("%Y-%m-%d").to_string())
-        })
-        .collect()
+fn numeric_suffix(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '%' | '_' | 'Ａ'..='Ｚ' | 'ａ'..='ｚ')
 }
 
-fn amounts(text: &str) -> Vec<Money> {
-    AMOUNT
-        .captures_iter(text)
-        .filter_map(|m| Money::parse(&m[1]))
-        .collect()
+fn number(text: &str) -> Option<(String, &str)> {
+    let (number, rest) = digits(text);
+    ((8..=20).contains(&number.len()) && !rest.starts_with(numeric_suffix))
+        .then(|| (number.to_owned(), rest))
 }
 
-// Limit every candidate to the labelled row, or its immediately adjacent value row.
-fn labelled<T>(rows: &[Line], labels: &[&str], parse: fn(&str) -> Vec<T>) -> Vec<T> {
-    let mut values = Vec::new();
+fn date(text: &str) -> Option<(String, &str)> {
+    let (first, rest) = digits(text);
+    let (year, month, day, rest) = match first.len() {
+        8 => (&first[..4], &first[4..6], &first[6..], rest),
+        4 => {
+            let separator = rest.chars().next()?;
+            let second = match separator {
+                '年' => '月',
+                '-' | '/' | '.' => separator,
+                _ => return None,
+            };
+            let (month, rest) = digits(rest.strip_prefix(separator)?);
+            let (day, rest) = digits(rest.strip_prefix(second)?);
+            if month.len() > 2 || day.len() > 2 {
+                return None;
+            }
+            (first, month, day, rest.strip_prefix('日').unwrap_or(rest))
+        }
+        _ => return None,
+    };
+    if year == "0000" || rest.starts_with(numeric_suffix) || rest.starts_with(['年', '月', '日'])
+    {
+        return None;
+    }
+    let date = NaiveDate::from_ymd_opt(year.parse().ok()?, month.parse().ok()?, day.parse().ok()?)?;
+    Some((date.to_string(), rest))
+}
+
+fn signed(text: &str) -> (bool, &str) {
+    for prefix in ["(负数)", "负数", "负", "-"] {
+        if let Some(rest) = text.strip_prefix(prefix) {
+            return (true, rest);
+        }
+    }
+    (false, text)
+}
+
+fn amount(text: &str) -> Option<(Money, &str)> {
+    let text = text.strip_prefix("人民币").unwrap_or(text);
+    let (negative, text) = if let Some(rest) = text.strip_prefix('¥') {
+        signed(rest)
+    } else {
+        let (negative, rest) = signed(text);
+        (negative, rest.strip_prefix('¥').unwrap_or(rest))
+    };
+    let (whole, fraction) = text.split_once('.')?;
+    let mut groups = whole.split(',');
+    let first = groups.next()?;
+    if first.is_empty()
+        || (whole.contains(',') && first.len() > 3)
+        || groups.any(|group| group.len() != 3)
+        || !whole.bytes().all(|b| b.is_ascii_digit() || b == b',')
+    {
+        return None;
+    }
+    let (fraction, rest) = digits(fraction);
+    if fraction.len() != 2 || rest.starts_with(numeric_suffix) {
+        return None;
+    }
+    let value = Money::parse(&text[..text.len() - rest.len()])?;
+    Some((if negative { Money(-value.0) } else { value }, rest))
+}
+
+// Only parse the beginning of a labelled value. Skipping over unrelated text
+// could silently turn an order number, tax identifier or item price into a total.
+fn labelled<T>(
+    rows: &[Line],
+    labels: &[&str],
+    parse: fn(&str) -> Option<(T, &str)>,
+    values: &mut Vec<T>,
+) -> bool {
+    let mut found = false;
     for (row_index, row) in rows.iter().enumerate() {
         for label in labels {
             for start in row.anchors(label) {
-                let direct = parse(&row.after(start, label.chars().count()));
-                if !direct.is_empty() {
-                    values.extend(direct);
+                if row.is_reference(start) {
                     continue;
                 }
-                if let Some(next) = rows.get(row_index + 1)
-                    && next.y - row.y <= row.height * 2.2
-                {
-                    let left = row.glyphs[start].x;
-                    let text: String = next
-                        .glyphs
-                        .iter()
-                        .filter(|g| g.x >= left - 2.0)
-                        .map(|g| g.ch)
-                        .collect();
-                    values.extend(parse(&text));
+                found = true;
+                let field = row.field(start, label, rows.get(row_index + 1));
+                let mut text = field.as_str();
+                while let Some((value, rest)) = parse(text) {
+                    values.push(value);
+                    let Some(next) = rest.strip_prefix([',', '、', '/', '|', ';', '；']) else {
+                        break;
+                    };
+                    text = next;
                 }
             }
         }
     }
-    values
+    found
 }
 
 fn seller_name(text: &str) -> Option<String> {
@@ -241,19 +344,19 @@ impl Candidates {
         let rows = lines(&mut page);
         self.page_count += 1;
         self.has_text |= !rows.is_empty();
-        self.number
-            .extend(labelled(&rows, &["发票号码", "发票号"], numbers));
-        self.date.extend(labelled(&rows, &["开票日期"], dates));
-        let precise = labelled(&rows, &["小写"], amounts);
-        self.amount.extend(if precise.is_empty() {
+        labelled(&rows, &["发票号"], number, &mut self.number);
+        labelled(&rows, &["开票日期"], date, &mut self.date);
+        // A missing tax-inclusive total must not fall through to a net subtotal.
+        if !labelled(&rows, &["价税合计", "小写"], amount, &mut self.amount)
+            && !rows.iter().any(|row| row.anchors("税额").next().is_some())
+        {
             labelled(
                 &rows,
-                &["价税合计", "总金额", "合计金额", "应付金额"],
-                amounts,
-            )
-        } else {
-            precise
-        });
+                &["总金额", "合计金额", "应付金额"],
+                amount,
+                &mut self.amount,
+            );
+        }
         self.seller.extend(sellers(&rows));
     }
 
