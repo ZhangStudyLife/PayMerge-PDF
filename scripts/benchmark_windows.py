@@ -28,8 +28,8 @@ class ProcessMemoryCounters(ctypes.Structure):
     ]
 
 
-def run(exe, directory, *args):
-    env = dict(os.environ, PAYMERGE_DATA_DIR=str(directory / "data"))
+def run(exe, directory, *args, cache="data"):
+    env = dict(os.environ, PAYMERGE_DATA_DIR=str(directory / cache))
     start = time.perf_counter()
     with subprocess.Popen([exe, *args], cwd=directory, env=env, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, encoding="utf-8") as proc:
@@ -85,15 +85,18 @@ def measure(exe, repeats):
     with tempfile.TemporaryDirectory(prefix="paymerge-bench-") as folder:
         directory = Path(folder)
         fixtures(directory)
-        result = {"bytes": exe.stat().st_size, "sha256": hashlib.sha256(exe.read_bytes()).hexdigest()}
+        result = {"bytes": exe.stat().st_size, "sha256": hashlib.sha256(exe.read_bytes()).hexdigest(),
+                  "repeats": repeats}
         for kind, pages in [("cold_inspect", 1), ("inspect", 1), ("merge", 1), ("merge", 16)]:
             runs = []
-            for _ in range(1 if kind == "cold_inspect" else repeats):
+            for index in range(repeats):
                 args = ["merge" if kind == "merge" else "inspect", "--invoice", f"{pages}.pdf"]
                 if kind == "merge":
                     args += ["--purchase", "buy.png", "--payment", "pay.jpg",
                              "--output", "merged.pdf", "--overwrite"]
-                data, ms, peak = run(exe, directory, *args)
+                # Keep only the last cold-start cache for the warm inspection and merges.
+                cache = f"cold-{index}" if kind == "cold_inspect" and index + 1 < repeats else "data"
+                data, ms, peak = run(exe, directory, *args, cache=cache)
                 if kind == "merge":
                     assert data["page_count"] == pages // 2 + 1
                 else:
