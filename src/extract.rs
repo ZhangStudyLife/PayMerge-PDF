@@ -535,13 +535,20 @@ pub(crate) fn page_text(page: &PdfPage<'_>) -> Result<PageText> {
     Ok(PageText { glyphs })
 }
 
-fn visit_pages(path: &Path, mut visit: impl FnMut(&PdfPage<'_>, PageText)) -> Result<()> {
+fn visit_pages(
+    path: &Path,
+    cancelled: &dyn Fn() -> bool,
+    mut visit: impl FnMut(&PdfPage<'_>, PageText),
+) -> Result<()> {
     let document = pdf::engine()?.load_pdf_from_file(path, None)?;
     if document.pages().is_empty() {
         return Err(message("PDF 没有页面"));
     }
     // PdfPages::iter() silently stops on a failed page load, hiding later conflicts.
     for index in document.pages().as_range() {
+        if cancelled() {
+            return Err(message("已取消识别"));
+        }
         let page = document.pages().get(index)?;
         visit(&page, page_text(&page)?);
     }
@@ -550,24 +557,28 @@ fn visit_pages(path: &Path, mut visit: impl FnMut(&PdfPage<'_>, PageText)) -> Re
 
 pub fn read_pages(path: &Path) -> Result<Vec<PageText>> {
     let mut pages = Vec::new();
-    visit_pages(path, |_, text| pages.push(text))?;
+    visit_pages(path, &|| false, |_, text| pages.push(text))?;
     Ok(pages)
 }
 
 pub fn extract_invoice(path: &Path) -> Result<InvoiceData> {
-    extract_with_ocr(path, true)
+    extract_with_ocr(path, true, &|| false)
 }
 
-pub fn extract_with_ocr(path: &Path, enable_ocr: bool) -> Result<InvoiceData> {
+pub fn extract_with_ocr(
+    path: &Path,
+    enable_ocr: bool,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<InvoiceData> {
     #[cfg(windows)]
     {
-        ocr::extract(path, enable_ocr)
+        ocr::extract(path, enable_ocr, cancelled)
     }
     #[cfg(not(windows))]
     {
         let _ = enable_ocr;
         let mut candidates = Candidates::default();
-        visit_pages(path, |_, text| candidates.add(text))?;
+        visit_pages(path, cancelled, |_, text| candidates.add(text))?;
         Ok(candidates.finish())
     }
 }

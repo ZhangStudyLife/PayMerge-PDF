@@ -196,7 +196,7 @@ impl App {
                     if !self.purchases.is_empty() || !self.payments.is_empty() {
                         self.check_records_button(ui);
                     }
-                    if self.extracting || self.checking_records {
+                    if self.extracting {
                         ui.spinner();
                     }
                 });
@@ -226,6 +226,7 @@ impl App {
                 });
                 ui.add_space(26.0);
                 let enabled = self.data.is_some() && !self.extracting && !self.merging;
+                let generation = self.generation.load(Ordering::Relaxed);
                 ui.add_enabled_ui(enabled, |ui| {
                     ui.columns(2, |columns| {
                         let number =
@@ -233,7 +234,7 @@ impl App {
                         let number = columns[0]
                             .add(
                                 egui::TextEdit::singleline(&mut self.review.number)
-                                    .id_salt(("invoice_number", self.generation))
+                                    .id_salt(("invoice_number", generation))
                                     .desired_width(f32::INFINITY)
                                     .margin(egui::vec2(10.0, 9.0))
                                     .hint_text("—"),
@@ -244,7 +245,7 @@ impl App {
                         let amount = columns[1]
                             .add(
                                 egui::TextEdit::singleline(&mut self.review.amount)
-                                    .id_salt(("invoice_amount", self.generation))
+                                    .id_salt(("invoice_amount", generation))
                                     .desired_width(f32::INFINITY)
                                     .font(egui::FontId::proportional(19.0))
                                     .margin(egui::vec2(10.0, 7.0))

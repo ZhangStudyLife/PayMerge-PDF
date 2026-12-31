@@ -69,11 +69,33 @@ impl App {
             self.enqueue(Work::CheckRecords(
                 self.purchases.clone(),
                 self.payments.clone(),
+                self.generation.load(Ordering::Relaxed),
             ));
         }
     }
 
     pub(super) fn record_dialog(&mut self, context: &egui::Context) {
+        if self.checking_records {
+            let modal =
+                egui::Modal::new(egui::Id::unique("reading_receipts")).show(context, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(format!(
+                            "正在本机核对 {} 张截图",
+                            self.purchases.len() + self.payments.len()
+                        ));
+                        if ui.button("取消核对").clicked() {
+                            ui.close();
+                        }
+                    });
+                });
+            if modal.should_close() {
+                self.generation.fetch_add(1, Ordering::Relaxed);
+                self.checking_records = false;
+                self.set_status("已取消核对", false);
+            }
+            return;
+        }
         let Some(check) = &self.record_check else {
             return;
         };

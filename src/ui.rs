@@ -1,13 +1,17 @@
 use eframe::egui::{self, Color32, RichText};
 use paymerge_pdf::{
     config::{Config, numbered_path, validate_personal},
-    extract::{RecordCheck, check_records, extract_invoice},
+    extract::{RecordCheck, check_records, extract_with_ocr},
     merge::merge_records,
     model::{InvoiceData, Recognition, Review, filename},
 };
 use std::{
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     thread,
     time::Duration,
 };
@@ -22,7 +26,7 @@ const MUTED: Color32 = Color32::from_rgb(116, 112, 104);
 
 enum Work {
     Extract(PathBuf, u64),
-    CheckRecords(Vec<PathBuf>, Vec<PathBuf>),
+    CheckRecords(Vec<PathBuf>, Vec<PathBuf>, u64),
     Merge {
         invoice: PathBuf,
         invoice_digest: String,
@@ -35,13 +39,16 @@ enum Work {
 
 enum Completed {
     Extract(u64, paymerge_pdf::Result<(InvoiceData, String)>),
-    Records(paymerge_pdf::Result<Option<RecordCheck>>),
+    Records(u64, paymerge_pdf::Result<Option<RecordCheck>>),
     Merge(PathBuf, paymerge_pdf::Result<usize>),
 }
 
-fn inspect_input(path: &Path) -> paymerge_pdf::Result<(InvoiceData, String)> {
+fn inspect_input(
+    path: &Path,
+    cancelled: &dyn Fn() -> bool,
+) -> paymerge_pdf::Result<(InvoiceData, String)> {
     let _input = crate::hold_invoice(path)?;
-    let data = extract_invoice(path)?;
+    let data = extract_with_ocr(path, true, cancelled)?;
     Ok((data, paymerge_pdf::update::hash_file(path)?))
 }
 
@@ -120,7 +127,7 @@ struct App {
     data: Option<InvoiceData>,
     invoice_digest: String,
     review: Review,
-    generation: u64,
+    generation: Arc<AtomicU64>,
     extracting: bool,
     checking_records: bool,
     record_check: Option<RecordCheck>,
@@ -142,13 +149,22 @@ impl App {
         let (sender, worker) = mpsc::channel::<Work>();
         let (done, receiver) = mpsc::channel();
         let context = egui_context.clone();
+        let generation = Arc::new(AtomicU64::new(0));
+        let latest = generation.clone();
         thread::spawn(move || {
             while let Ok(work) = worker.recv() {
                 let completed = match work {
-                    Work::Extract(path, generation) => {
-                        Completed::Extract(generation, inspect_input(&path))
+                    Work::Extract(path, id) => {
+                        let cancelled = || id != latest.load(Ordering::Relaxed);
+                        if cancelled() {
+                            continue;
+                        }
+                        Completed::Extract(id, inspect_input(&path, &cancelled))
                     }
-                    Work::CheckRecords(buy, pay) => Completed::Records(check_records(&buy, &pay)),
+                    Work::CheckRecords(buy, pay, id) => Completed::Records(
+                        id,
+                        check_records(&buy, &pay, &|| id != latest.load(Ordering::Relaxed)),
+                    ),
                     Work::Merge {
                         invoice,
                         invoice_digest,
@@ -189,7 +205,7 @@ impl App {
             data: None,
             invoice_digest: String::new(),
             review: Review::default(),
-            generation: 0,
+            generation,
             extracting: false,
             checking_records: false,
             record_check: None,
@@ -215,7 +231,7 @@ impl App {
         self.data = None;
         self.invoice_digest.clear();
         self.review = Review::default();
-        self.generation += 1;
+        self.generation.fetch_add(1, Ordering::Relaxed);
         self.extracting = false;
     }
 
@@ -256,10 +272,10 @@ impl App {
         self.data = None;
         self.invoice_digest.clear();
         self.review = Review::default();
-        self.generation += 1;
+        let id = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
         self.extracting = true;
         self.set_status("识别中…", false);
-        self.enqueue(Work::Extract(path, self.generation));
+        self.enqueue(Work::Extract(path, id));
     }
 
     fn enqueue(&mut self, work: Work) {
@@ -288,7 +304,7 @@ impl App {
                 }
             };
             match result {
-                Completed::Extract(generation, result) if generation == self.generation => {
+                Completed::Extract(id, result) if id == self.generation.load(Ordering::Relaxed) => {
                     self.extracting = false;
                     match result {
                         Ok((data, digest)) => {
@@ -300,8 +316,7 @@ impl App {
                         Err(error) => self.set_status(error.to_string(), true),
                     }
                 }
-                Completed::Extract(..) => {}
-                Completed::Records(result) => {
+                Completed::Records(id, result) if id == self.generation.load(Ordering::Relaxed) => {
                     self.checking_records = false;
                     match result {
                         Ok(Some(check)) => {
@@ -312,6 +327,7 @@ impl App {
                         Err(error) => self.set_status(error.to_string(), true),
                     }
                 }
+                Completed::Extract(..) | Completed::Records(..) => {}
                 Completed::Merge(path, result) => {
                     self.merging = false;
                     match result {
@@ -691,7 +707,7 @@ mod tests {
     fn late_extraction_does_not_restore_a_cleared_invoice() {
         let directory = tempfile::tempdir().unwrap();
         let (mut app, _, done) = app(directory.path());
-        app.generation = 5;
+        app.generation.store(5, Ordering::Relaxed);
         app.extracting = true;
         app.clear();
         done.send(Completed::Extract(5, Ok((invoice(), "stale".into()))))
@@ -761,20 +777,23 @@ mod tests {
         // The worker spinner deliberately keeps requesting a repaint.
         harness.run_steps(3);
         assert!(
-            matches!(work.try_recv(), Ok(Work::CheckRecords(buy, pay)) if buy.len() == 1 && pay.len() == 1)
+            matches!(work.try_recv(), Ok(Work::CheckRecords(buy, pay, 0)) if buy.len() == 1 && pay.len() == 1)
         );
         assert!(harness.state().checking_records && !harness.state().can_output());
-        done.send(Completed::Records(Ok(Some(RecordCheck {
-            purchases: RecordGroup {
-                amounts: vec![Recognition::Recognized(Money(900))],
-                total: Some(Money(900)),
-                duplicate: false,
-            },
-            payments: RecordGroup {
-                amounts: vec![Recognition::Missing],
-                ..Default::default()
-            },
-        }))))
+        done.send(Completed::Records(
+            0,
+            Ok(Some(RecordCheck {
+                purchases: RecordGroup {
+                    amounts: vec![Recognition::Recognized(Money(900))],
+                    total: Some(Money(900)),
+                    duplicate: false,
+                },
+                payments: RecordGroup {
+                    amounts: vec![Recognition::Missing],
+                    ..Default::default()
+                },
+            })),
+        ))
         .unwrap();
         harness.step();
         harness.run();
@@ -785,6 +804,24 @@ mod tests {
         assert!(state.record_check.is_none() && !state.checking_records);
         assert_eq!(state.review.amount, "12.30");
         assert!(!state.review.confirmed);
+
+        harness.get_by_label("核对截图金额").click();
+        harness.run_steps(3);
+        harness.get_by_label("取消核对").click();
+        harness.run_steps(3);
+        assert!(!harness.state().checking_records);
+        done.send(Completed::Records(
+            0,
+            Ok(Some(RecordCheck {
+                purchases: RecordGroup::default(),
+                payments: RecordGroup::default(),
+            })),
+        ))
+        .unwrap();
+        harness.step();
+        assert!(harness.state().record_check.is_none());
+        assert_eq!(harness.state().purchases.len(), 1);
+        assert_eq!(harness.state().payments.len(), 1);
     }
 
     #[test]

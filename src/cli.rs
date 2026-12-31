@@ -146,7 +146,7 @@ fn execute(args: &[OsString]) -> Result<(), CliError> {
     validate_path("invoice", &invoice)?;
     let invoice = PathBuf::from(invoice);
     let read_invoice = || {
-        extract_with_ocr(&invoice, !opts.opt_present("no-ocr"))
+        extract_with_ocr(&invoice, !opts.opt_present("no-ocr"), &|| false)
             .map_err(|e| CliError::new("invoice_read_failed", e))
     };
     let purchases = opts.opt_strs("purchase");
@@ -167,7 +167,7 @@ fn execute(args: &[OsString]) -> Result<(), CliError> {
         let mut output = json!(data);
         output["requires_confirmation"] = json!(data.needs_review());
         if with_records {
-            let check = check_records(&purchases, &payments)
+            let check = check_records(&purchases, &payments, &|| false)
                 .map_err(|e| CliError::new("record_check_failed", e))?;
             output["records"] = json!(check);
         }

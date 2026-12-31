@@ -17,12 +17,16 @@ use windows::{
     core::h,
 };
 
-pub(super) fn extract(path: &Path, enable_ocr: bool) -> Result<InvoiceData> {
+pub(super) fn extract(
+    path: &Path,
+    enable_ocr: bool,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<InvoiceData> {
     let engine = OnceCell::new();
     let mut candidates = Candidates::default();
     let mut status = None;
     let mut invoice_qr = false;
-    visit_pages(path, |page, text| {
+    visit_pages(path, cancelled, |page, text| {
         let empty = text.glyphs.is_empty();
         candidates.add(text);
         // A full-page scan can have a stale, invisible OCR layer with entirely

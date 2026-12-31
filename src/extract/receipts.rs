@@ -113,10 +113,17 @@ fn paid_amount(mut page: PageText) -> Recognition<Money> {
 }
 
 impl RecordGroup {
-    fn read<P: AsRef<Path>>(engine: &Engine, paths: &[P]) -> Result<(Self, HashSet<ImageKey>)> {
+    fn read<P: AsRef<Path>>(
+        engine: &Engine,
+        paths: &[P],
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(Self, HashSet<ImageKey>)> {
         let mut group = Self::default();
         let mut seen = HashSet::new();
         for path in paths {
+            if cancelled() {
+                return Err(message("已取消核对"));
+            }
             let path = path.as_ref();
             let side = engine.max_side();
             let rgb = record_preview(path, side, side).map_err(|err| {
@@ -148,12 +155,13 @@ impl RecordGroup {
 pub fn check_records<P: AsRef<Path>>(
     purchases: &[P],
     payments: &[P],
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<Option<RecordCheck>> {
     let Some(engine) = Engine::new() else {
         return Ok(None);
     };
-    let (mut purchases, orders) = RecordGroup::read(&engine, purchases)?;
-    let (mut payments, debits) = RecordGroup::read(&engine, payments)?;
+    let (mut purchases, orders) = RecordGroup::read(&engine, purchases, cancelled)?;
+    let (mut payments, debits) = RecordGroup::read(&engine, payments, cancelled)?;
     if !orders.is_disjoint(&debits) {
         for group in [&mut purchases, &mut payments] {
             group.duplicate = true;
