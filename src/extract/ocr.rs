@@ -149,13 +149,21 @@ impl Engine {
             }
             let mut fields = Candidates::default();
             fields.add_fields(text);
-            // Lost dots and joined digits are common at one scale. Re-read the
-            // page at a second resolution instead of substituting guessed digits.
+            // A scale change can separate joined digits. For faint print, a
+            // final high-contrast read can recover a dot without guessing cents.
             fields.number.retain(|s| matches!(s.len(), 8 | 20));
-            if fields.number.is_empty() || fields.amount.is_empty() {
-                let second = self.recognize(render(page, rotation, self.max_side.min(1754))?)?;
+            for (edge, monochrome) in [(self.max_side.min(1754), false), (self.max_side, true)] {
+                if !fields.number.is_empty() && !fields.amount.is_empty() {
+                    break;
+                }
+                let mut retry_image = render(page, rotation, edge)?;
+                if monochrome {
+                    for value in retry_image.iter_mut() {
+                        *value = if *value < 128 { 0 } else { 255 };
+                    }
+                }
                 let mut retry = Candidates::default();
-                retry.add_fields(second);
+                retry.add_fields(self.recognize(retry_image)?);
                 fields.number.extend(
                     retry
                         .number
