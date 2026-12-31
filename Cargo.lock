@@ -1296,8 +1296,6 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
- "zune-core",
- "zune-jpeg",
 ]
 
 [[package]]
@@ -2222,7 +2220,6 @@ dependencies = [
  "bytes",
  "console_error_panic_hook",
  "console_log",
- "image",
  "itertools",
  "js-sys",
  "libloading 0.9.1",

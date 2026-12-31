@@ -39,12 +39,11 @@ enum Completed {
 }
 
 fn logo_pixels() -> image::RgbaImage {
-    image::load_from_memory_with_format(
-        include_bytes!("../source/icon.ico"),
-        image::ImageFormat::Ico,
-    )
-    .expect("embedded PayMerge icon")
-    .into_rgba8()
+    let logo = std::io::Cursor::new(include_bytes!("../.cache/bundle/logo.png"));
+    image::codecs::png::PngDecoder::new(logo)
+        .and_then(image::DynamicImage::from_decoder)
+        .expect("embedded PayMerge icon")
+        .into_rgba8()
 }
 
 pub fn run(startup_status: Option<String>) -> eframe::Result {
