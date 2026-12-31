@@ -4,6 +4,7 @@ use crate::{
     pdf,
 };
 use chrono::NaiveDate;
+use pdfium_render::prelude::PdfPage;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::{path::Path, sync::LazyLock};
@@ -24,8 +25,8 @@ pub struct PageText {
 }
 
 #[derive(Debug)]
-struct Line {
-    glyphs: Vec<Glyph>,
+struct Line<'a> {
+    glyphs: &'a [Glyph],
     y: f32,
     height: f32,
 }
@@ -43,44 +44,35 @@ fn normalized(c: char) -> char {
     }
 }
 
-fn lines(page: &PageText) -> Vec<Line> {
-    let mut glyphs: Vec<_> = page
-        .glyphs
-        .iter()
-        .filter(|g| !g.ch.is_whitespace() && !g.ch.is_control())
-        .cloned()
-        .collect();
-    glyphs.sort_by(|a, b| a.y.total_cmp(&b.y));
-    let mut output: Vec<Line> = Vec::new();
-    for mut glyph in glyphs {
+fn lines(page: &mut PageText) -> Vec<Line<'_>> {
+    page.glyphs.retain_mut(|glyph| {
         glyph.ch = normalized(glyph.ch);
-        let center = glyph.y;
-        if let Some(line) = output.last_mut()
-            && (line.y - center).abs() <= (line.height.min(glyph.height) * 0.6).max(3.0)
-        {
-            line.glyphs.push(glyph);
-        } else {
-            output.push(Line {
-                y: center,
-                height: glyph.height.max(1.0),
-                glyphs: vec![glyph],
-            });
-        }
-    }
-    for line in &mut output {
-        line.glyphs.sort_by(|a, b| a.x.total_cmp(&b.x));
+        !glyph.ch.is_whitespace() && !glyph.ch.is_control()
+    });
+    page.glyphs.sort_unstable_by(|a, b| a.y.total_cmp(&b.y));
+    let mut remaining = page.glyphs.as_mut_slice();
+    let mut output = Vec::new();
+    while let Some(first) = remaining.first() {
+        let y = first.y;
+        let height = first.height.max(1.0);
+        let count = 1 + remaining[1..]
+            .iter()
+            .take_while(|g| (y - g.y).abs() <= (height.min(g.height) * 0.6).max(3.0))
+            .count();
+        let (glyphs, rest) = remaining.split_at_mut(count);
+        glyphs.sort_unstable_by(|a, b| a.x.total_cmp(&b.x));
+        output.push(Line { glyphs, y, height });
+        remaining = rest;
     }
     output
 }
 
-impl Line {
-    fn anchors(&self, label: &str) -> Vec<usize> {
-        let hay: Vec<_> = self.glyphs.iter().map(|g| g.ch).collect();
-        let needle: Vec<_> = label.chars().collect();
-        hay.windows(needle.len())
+impl Line<'_> {
+    fn anchors(&self, label: &str) -> impl Iterator<Item = usize> {
+        self.glyphs
+            .windows(label.chars().count())
             .enumerate()
-            .filter_map(|(i, part)| (part == needle).then_some(i))
-            .collect()
+            .filter_map(move |(i, part)| part.iter().map(|g| g.ch).eq(label.chars()).then_some(i))
     }
 
     fn after(&self, index: usize, count: usize) -> String {
@@ -196,19 +188,21 @@ fn sellers(rows: &[Line]) -> Vec<String> {
         return output;
     }
     let mut anchors = Vec::new();
-    for row in rows {
+    for (index, row) in rows.iter().enumerate() {
         for start in row.anchors("销售方") {
             anchors.push((row.glyphs[start].x, row.y));
         }
         // Vertical “销售方信息” labels in current electronic invoice templates.
         for glyph in row.glyphs.iter().filter(|g| g.ch == '销') {
-            if rows.iter().any(|r| {
-                r.y > row.y
-                    && r.y - row.y < glyph.height * 3.5
-                    && r.glyphs
+            if rows[index + 1..]
+                .iter()
+                .take_while(|r| r.y - row.y < glyph.height * 3.5)
+                .any(|r| {
+                    r.glyphs
                         .iter()
                         .any(|g| g.ch == '售' && (g.x - glyph.x).abs() < glyph.height)
-            }) {
+                })
+            {
                 anchors.push((glyph.x, row.y));
             }
         }
@@ -216,8 +210,9 @@ fn sellers(rows: &[Line]) -> Vec<String> {
     for (x, y) in anchors {
         let nearest = rows
             .iter()
-            .flat_map(|row| row.anchors("名称").into_iter().map(move |i| (row, i)))
-            .filter(|(row, i)| row.glyphs[*i].x >= x - 2.0 && (row.y - y).abs() < row.height * 8.0)
+            .filter(|row| (row.y - y).abs() < row.height * 8.0)
+            .flat_map(|row| row.anchors("名称").map(move |i| (row, i)))
+            .filter(|(row, i)| row.glyphs[*i].x >= x - 2.0)
             .min_by(|(a, ia), (b, ib)| {
                 ((a.y - y).abs() + (a.glyphs[*ia].x - x).abs() * 0.1)
                     .total_cmp(&((b.y - y).abs() + (b.glyphs[*ib].x - x).abs() * 0.1))
@@ -231,17 +226,26 @@ fn sellers(rows: &[Line]) -> Vec<String> {
     output
 }
 
-pub fn from_pages(pages: &[PageText]) -> InvoiceData {
-    let mut number = Vec::new();
-    let mut date = Vec::new();
-    let mut amount = Vec::new();
-    let mut seller = Vec::new();
-    for page in pages {
-        let rows = lines(page);
-        number.extend(labelled(&rows, &["发票号码", "发票号"], numbers));
-        date.extend(labelled(&rows, &["开票日期"], dates));
+#[derive(Default)]
+struct Candidates {
+    page_count: usize,
+    has_text: bool,
+    number: Vec<String>,
+    date: Vec<String>,
+    amount: Vec<Money>,
+    seller: Vec<String>,
+}
+
+impl Candidates {
+    fn add(&mut self, mut page: PageText) {
+        let rows = lines(&mut page);
+        self.page_count += 1;
+        self.has_text |= !rows.is_empty();
+        self.number
+            .extend(labelled(&rows, &["发票号码", "发票号"], numbers));
+        self.date.extend(labelled(&rows, &["开票日期"], dates));
         let precise = labelled(&rows, &["小写"], amounts);
-        amount.extend(if precise.is_empty() {
+        self.amount.extend(if precise.is_empty() {
             labelled(
                 &rows,
                 &["价税合计", "总金额", "合计金额", "应付金额"],
@@ -250,49 +254,72 @@ pub fn from_pages(pages: &[PageText]) -> InvoiceData {
         } else {
             precise
         });
-        seller.extend(sellers(&rows));
+        self.seller.extend(sellers(&rows));
     }
-    InvoiceData {
-        page_count: pages.len(),
-        has_text: pages
-            .iter()
-            .any(|p| p.glyphs.iter().any(|g| !g.ch.is_whitespace())),
-        number: Recognition::from_candidates(number),
-        date: Recognition::from_candidates(date),
-        amount: Recognition::from_candidates(amount),
-        seller: Recognition::from_candidates(seller),
+
+    fn finish(self) -> InvoiceData {
+        InvoiceData {
+            page_count: self.page_count,
+            has_text: self.has_text,
+            number: Recognition::from_candidates(self.number),
+            date: Recognition::from_candidates(self.date),
+            amount: Recognition::from_candidates(self.amount),
+            seller: Recognition::from_candidates(self.seller),
+        }
     }
 }
 
-pub fn read_pages(path: &Path) -> Result<Vec<PageText>> {
+pub fn from_pages(pages: &[PageText]) -> InvoiceData {
+    let mut candidates = Candidates::default();
+    for page in pages {
+        candidates.add(page.clone());
+    }
+    candidates.finish()
+}
+
+pub(crate) fn page_text(page: &PdfPage<'_>) -> Result<PageText> {
+    let height = page.height().value;
+    let text = page.text()?;
+    let chars = text.chars();
+    let mut glyphs = Vec::with_capacity(chars.len());
+    for character in chars.iter() {
+        if let Some(ch) = character.unicode_char()
+            && !ch.is_whitespace()
+            && !ch.is_control()
+        {
+            let bounds = character.tight_bounds()?;
+            glyphs.push(Glyph {
+                ch,
+                x: bounds.left().value,
+                y: height - character.origin_y()?.value,
+                width: bounds.width().value,
+                height: bounds.height().value,
+            });
+        }
+    }
+    Ok(PageText { glyphs })
+}
+
+fn visit_pages(path: &Path, mut visit: impl FnMut(PageText)) -> Result<()> {
     let document = pdf::engine()?.load_pdf_from_file(path, None)?;
     if document.pages().is_empty() {
         return Err(message("PDF 没有页面"));
     }
-    let mut pages = Vec::new();
-    for page in document.pages().iter() {
-        let text = page.text()?;
-        let mut glyphs = Vec::new();
-        for character in text.chars().iter() {
-            if let Some(ch) = character.unicode_char()
-                && !ch.is_whitespace()
-                && !ch.is_control()
-            {
-                let bounds = character.tight_bounds()?;
-                glyphs.push(Glyph {
-                    ch,
-                    x: bounds.left().value,
-                    y: page.height().value - character.origin_y()?.value,
-                    width: bounds.width().value,
-                    height: bounds.height().value,
-                });
-            }
-        }
-        pages.push(PageText { glyphs });
+    // PdfPages::iter() silently stops on a failed page load, hiding later conflicts.
+    for index in document.pages().as_range() {
+        visit(page_text(&document.pages().get(index)?)?);
     }
+    Ok(())
+}
+
+pub fn read_pages(path: &Path) -> Result<Vec<PageText>> {
+    let mut pages = Vec::new();
+    visit_pages(path, |page| pages.push(page))?;
     Ok(pages)
 }
 
 pub fn extract_invoice(path: &Path) -> Result<InvoiceData> {
-    Ok(from_pages(&read_pages(path)?))
+    let mut candidates = Candidates::default();
+    visit_pages(path, |page| candidates.add(page))?;
+    Ok(candidates.finish())
 }
