@@ -3,7 +3,7 @@ use super::*;
 const PAPER: Color32 = Color32::from_rgb(248, 246, 240);
 const LIGHT: Color32 = Color32::from_rgb(241, 239, 232);
 const LINE: Color32 = Color32::from_rgb(216, 211, 201);
-const SEAL: Color32 = Color32::from_rgb(153, 61, 47);
+pub(super) const SEAL: Color32 = Color32::from_rgb(153, 61, 47);
 
 fn brush_rule(ui: &mut egui::Ui) {
     let (rect, _) =
@@ -328,7 +328,8 @@ impl App {
              逐张运行以下命令，将占位符替换为实际值：\n\
              inspect --invoice \"<发票.pdf>\"\n\
              merge --invoice \"<发票.pdf>\" --purchase \"<购买截图>\" --payment \"<支付截图>\" --output-dir \"{output}\" --name \"{name}\" --student-id \"{student_id}\"\n\n\
-             多张截图就重复对应参数。若 requires_confirmation 为 true，先让我核对原件，必要时用 --number、--amount（元）补齐，确认后加 --confirm。仅读取本机文件，不上传材料。读取 UTF-8 JSON，汇总生成的 PDF 路径和待处理项。",
+             多张截图就重复对应参数。需要核对实付时，可给 inspect 传入相同的截图参数。返回金额以分为单位，截图结果只供参考。\n\
+             若 requires_confirmation 为 true，先让我核对原件，必要时用 --number、--amount（元）补齐，确认后加 --confirm。仅读取本机文件，不上传材料。读取 UTF-8 JSON，汇总生成的 PDF 路径和待处理项。",
             exe.display()
         )
     }
