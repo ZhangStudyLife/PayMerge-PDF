@@ -28,7 +28,7 @@ def check_scan(call, root, invoice):
 
     inspect = ["inspect", "--invoice", scan]
     offline = call(inspect + ["--no-ocr"])
-    assert not offline["has_text"] and "ocr" not in offline and offline["requires_confirmation"]
+    assert not offline["has_text"] and offline["ocr"] == "skipped" and offline["requires_confirmation"]
     assert offline["number"]["status"] == offline["amount"]["status"] == "missing"
     read = call(inspect)
     assert read["ocr"] in ("used", "unavailable"), read
@@ -40,6 +40,28 @@ def check_scan(call, root, invoice):
     assert call(args, 1)["error"]["code"] == "review_required"
     assert not (root / "扫描合并.pdf").exists()
     assert call(args + ["--confirm"])["page_count"] == 1
+
+    # A stale text layer or a plain-text first page cannot waive scan review.
+    for same_page in (False, True):
+        pdf = canvas.Canvas(str(root / scan), pagesize=(pixels.width, pixels.height))
+        text = pdf.beginText(50, 980)
+        text.setFont("invoice", 18)
+        if same_page:
+            text.setTextRenderMode(3)
+        text.textLine("发票号码：00009999")
+        text.textLine("小写：98.76")
+        pdf.drawText(text)
+        if not same_page:
+            pdf.showPage()
+        pdf.drawImage(ImageReader(pixels), 0, 0)
+        pdf.showPage()
+        pdf.save()
+        for flags in [[], ["--no-ocr"]]:
+            checked = call(inspect + flags)
+            assert checked["requires_confirmation"] and checked["ocr"]
+            verify = ["merge", "--invoice", scan, "--purchase", "购买 图.png", "--payment", "支付 图.jpg", "--output", "未核对.pdf"]
+            assert call(verify + flags, 1)["error"]["code"] == "review_required"
+            assert not (root / "未核对.pdf").exists()
 
     # Invoice QR codes may encode a net amount. Never infer the gross amount
     # from a code alone. Use only the identifiers, even without an OCR pack.
@@ -147,11 +169,13 @@ def check_cli(exe, root):
     assert "ocr" not in data and not data["requires_confirmation"]
     records = ["inspect", "--invoice", invoice, "--purchase", "购买 图.png", "--purchase", "购买 图.png"]
     assert call(records + ["--no-ocr"], 2)["error"]["code"] == "invalid_arguments"
-    checked = call(records)
+    checked = call(records + ["--payment", "购买 图.png"])
     assert checked["amount"] == data["amount"] and "records" in checked
     if checked["records"] is not None:
         group = checked["records"]["purchases"]
         assert group["duplicate"] and group["total"] is None and len(group["amounts"]) == 2
+        payment = checked["records"]["payments"]
+        assert payment["duplicate"] and payment["total"] is None
     check_scan(call, root, invoice)
     assert call(merge, 2)["error"]["code"] == "invalid_arguments"
     named = ["--output-dir", ".", "--name", "张三", "--student-id", "00260001"]

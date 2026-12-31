@@ -5,6 +5,8 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, path::Path};
 
+type ImageKey = ((u32, u32), [u8; 32]);
+
 #[derive(Debug, Default, Serialize)]
 pub struct RecordGroup {
     pub amounts: Vec<Recognition<Money>>,
@@ -46,15 +48,22 @@ fn paid_amount(mut page: PageText) -> Recognition<Money> {
     ];
     let rows = lines(&mut page);
     let mut values = Vec::new();
+    let mut labelled = 0;
     for (i, row) in rows.iter().enumerate() {
         let text: String = row.glyphs.iter().map(|g| g.ch).collect();
         if [
             "退款成功",
             "已退款",
+            "部分退款",
             "已全额退款",
+            "全额退回",
             "已退回",
             "退款金额",
+            "退款处理中",
+            "退款完成",
             "交易关闭",
+            "交易已关闭",
+            "交易失败",
             "支付失败",
             "付款失败",
             "未付款",
@@ -75,6 +84,8 @@ fn paid_amount(mut page: PageText) -> Recognition<Money> {
         if paid.is_none() && !success {
             continue;
         }
+        // Count labels even when one row lost its decimal point during OCR.
+        labelled += usize::from(paid.is_some());
         let value = paid.unwrap_or("").trim_start_matches(':');
         let parsed = if value.is_empty() {
             rows.get(i + 1)
@@ -94,11 +105,15 @@ fn paid_amount(mut page: PageText) -> Recognition<Money> {
             values.push(value);
         }
     }
-    Recognition::from_candidates(values)
+    // Two purchases at the same price must not collapse to a single payment.
+    match Recognition::from_candidates(values) {
+        Recognition::Recognized(_) if labelled > 1 => Recognition::Missing,
+        result => result,
+    }
 }
 
 impl RecordGroup {
-    fn read<P: AsRef<Path>>(engine: &Engine, paths: &[P]) -> Result<Self> {
+    fn read<P: AsRef<Path>>(engine: &Engine, paths: &[P]) -> Result<(Self, HashSet<ImageKey>)> {
         let mut group = Self::default();
         let mut seen = HashSet::new();
         for path in paths {
@@ -110,7 +125,7 @@ impl RecordGroup {
                     path.file_name().unwrap_or_default().to_string_lossy()
                 ))
             })?;
-            let key = (rgb.dimensions(), Sha256::digest(rgb.as_raw()));
+            let key = (rgb.dimensions(), Sha256::digest(rgb.as_raw()).into());
             if !seen.insert(key) {
                 group.duplicate = true;
                 group.amounts.push(Recognition::Missing);
@@ -125,7 +140,7 @@ impl RecordGroup {
                 sum.0.checked_add(field.value()?.0).map(Money)
             });
         }
-        Ok(group)
+        Ok((group, seen))
     }
 }
 
@@ -137,9 +152,17 @@ pub fn check_records<P: AsRef<Path>>(
     let Some(engine) = Engine::new() else {
         return Ok(None);
     };
+    let (mut purchases, orders) = RecordGroup::read(&engine, purchases)?;
+    let (mut payments, debits) = RecordGroup::read(&engine, payments)?;
+    if !orders.is_disjoint(&debits) {
+        for group in [&mut purchases, &mut payments] {
+            group.duplicate = true;
+            group.total = None;
+        }
+    }
     Ok(Some(RecordCheck {
-        purchases: RecordGroup::read(&engine, purchases)?,
-        payments: RecordGroup::read(&engine, payments)?,
+        purchases,
+        payments,
     }))
 }
 
@@ -179,6 +202,13 @@ mod tests {
         for rows in [
             ["订单金额￥38.00", "优惠￥3.00"],
             ["实付：￥12.30", "已退款"],
+            ["已部分退款", "实付款：￥98.76"],
+            ["退款处理中", "支付金额：98.76"],
+            ["交易已关闭", "付款金额：￥98.76"],
+            ["已全额退回", "实付款：￥98.76"],
+            ["退款完成", "实付款：￥98.76"],
+            ["付款金额：￥9.00", "付款金额：￥9.00"],
+            ["付款金额：￥98，76", "付款金额：￥98.76"],
             ["待支付", "付款金额：￥18.00"],
             ["未付款", "付款金额：￥18.00"],
             ["实付款：1230", "支付方式：银行卡"],

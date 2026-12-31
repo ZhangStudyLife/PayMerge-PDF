@@ -125,6 +125,7 @@ impl<T: Clone + PartialEq> Recognition<T> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OcrStatus {
+    Skipped,
     Used,
     Unavailable,
     Failed,

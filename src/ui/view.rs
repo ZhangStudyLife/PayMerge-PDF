@@ -258,6 +258,7 @@ impl App {
                         ui.label(
                             RichText::new(match data.ocr {
                                 Some(OcrStatus::Used) => "已尝试本机 OCR，请核对票号、金额和正负号",
+                                Some(OcrStatus::Skipped) => "已跳过扫描页识别，请核对票号和金额",
                                 Some(OcrStatus::Unavailable) => {
                                     "本机中文 OCR 不可用，请核对并补填票号和金额"
                                 }

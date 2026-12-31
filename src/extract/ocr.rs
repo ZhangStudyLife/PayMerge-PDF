@@ -17,18 +17,21 @@ use windows::{
     core::h,
 };
 
-pub(super) fn extract(path: &Path) -> Result<InvoiceData> {
+pub(super) fn extract(path: &Path, enable_ocr: bool) -> Result<InvoiceData> {
     let engine = OnceCell::new();
     let mut candidates = Candidates::default();
     let mut status = None;
     let mut invoice_qr = false;
     visit_pages(path, |page, text| {
         let empty = text.glyphs.is_empty();
-        let counts = (candidates.number.len(), candidates.amount.len());
         candidates.add(text);
-        if (counts.0 < candidates.number.len() && counts.1 < candidates.amount.len())
-            || !is_scan(page, empty)
-        {
+        // A full-page scan can have a stale, invisible OCR layer with entirely
+        // plausible values. Reading that layer must never waive manual review.
+        if !is_scan(page, empty) {
+            return;
+        }
+        if !enable_ocr {
+            status = Some(OcrStatus::Skipped);
             return;
         }
         let local = engine.get_or_init(Engine::new).as_ref();
@@ -55,10 +58,13 @@ fn is_scan(page: &PdfPage<'_>, empty: bool) -> bool {
     }
     let area = page.width().value * page.height().value;
     page.objects().iter().any(|object| {
-        object.as_image_object().is_some()
-            && object
-                .bounds()
-                .is_ok_and(|bounds| bounds.width().value * bounds.height().value >= area * 0.5)
+        object
+            .as_text_object()
+            .is_some_and(|text| !text.is_visible())
+            || object.as_image_object().is_some()
+                && object
+                    .bounds()
+                    .is_ok_and(|bounds| bounds.width().value * bounds.height().value >= area * 0.5)
     })
 }
 

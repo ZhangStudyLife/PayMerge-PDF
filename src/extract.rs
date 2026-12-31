@@ -560,12 +560,14 @@ pub fn extract_invoice(path: &Path) -> Result<InvoiceData> {
 
 pub fn extract_with_ocr(path: &Path, enable_ocr: bool) -> Result<InvoiceData> {
     #[cfg(windows)]
-    if enable_ocr {
-        return ocr::extract(path);
+    {
+        ocr::extract(path, enable_ocr)
     }
     #[cfg(not(windows))]
-    let _ = enable_ocr;
-    let mut candidates = Candidates::default();
-    visit_pages(path, |_, text| candidates.add(text))?;
-    Ok(candidates.finish())
+    {
+        let _ = enable_ocr;
+        let mut candidates = Candidates::default();
+        visit_pages(path, |_, text| candidates.add(text))?;
+        Ok(candidates.finish())
+    }
 }
