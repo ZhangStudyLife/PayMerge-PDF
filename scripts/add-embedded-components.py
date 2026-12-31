@@ -26,6 +26,19 @@ project = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))["package
 application = bom["metadata"]["component"]
 if (application["name"], application["version"]) != (project["name"], project["version"]):
     raise SystemExit("The SBOM does not identify this release.")
+# Cargo identifies a path dependency with its absolute build-machine URL.
+# Give the project and its binary/library targets stable public references.
+project_url = f"pkg:github/zhangstudylife/paymerge-pdf@v{project['version']}"
+references = {}
+for target in [application, *application.get("components", [])]:
+    source_path = target["purl"].partition("#")[2]
+    public_id = project_url + (f"#{source_path}" if source_path else "")
+    references[target["bom-ref"]] = public_id
+    target["bom-ref"] = target["purl"] = public_id
+for dependency in bom["dependencies"]:
+    dependency["ref"] = references.get(dependency["ref"], dependency["ref"])
+    if "dependsOn" in dependency:
+        dependency["dependsOn"] = [references.get(ref, ref) for ref in dependency["dependsOn"]]
 font = json.loads(Path("assets/font-source.json").read_text(encoding="utf-8"))
 ink = json.loads(Path("assets/ink-font-source.json").read_text(encoding="utf-8"))
 pdfium = os.environ["PAYMERGE_PDFIUM_VERSION"]
@@ -50,4 +63,7 @@ root = next(dependency for dependency in bom["dependencies"] if dependency["ref"
 for item in embedded:
     root["dependsOn"].append(item["bom-ref"])
     bom["dependencies"].append({"ref": item["bom-ref"], "dependsOn": []})
-output.write_text(json.dumps(bom, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+encoded = json.dumps(bom, indent=2, ensure_ascii=False) + "\n"
+if "file:///" in encoded:
+    raise SystemExit("The SBOM contains a local build path.")
+output.write_text(encoded, encoding="utf-8")
