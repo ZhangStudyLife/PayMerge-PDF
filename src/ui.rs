@@ -25,6 +25,7 @@ enum Work {
     CheckRecords(Vec<PathBuf>, Vec<PathBuf>),
     Merge {
         invoice: PathBuf,
+        invoice_digest: String,
         buy: Vec<PathBuf>,
         pay: Vec<PathBuf>,
         output: PathBuf,
@@ -33,9 +34,25 @@ enum Work {
 }
 
 enum Completed {
-    Extract(u64, paymerge_pdf::Result<InvoiceData>),
+    Extract(u64, paymerge_pdf::Result<(InvoiceData, String)>),
     Records(paymerge_pdf::Result<Option<RecordCheck>>),
     Merge(PathBuf, paymerge_pdf::Result<usize>),
+}
+
+fn inspect_input(path: &Path) -> paymerge_pdf::Result<(InvoiceData, String)> {
+    let _input = crate::hold_invoice(path)?;
+    let data = extract_invoice(path)?;
+    Ok((data, paymerge_pdf::update::hash_file(path)?))
+}
+
+fn reviewed_input(path: &Path, digest: &str) -> paymerge_pdf::Result<std::fs::File> {
+    let input = crate::hold_invoice(path)?;
+    if paymerge_pdf::update::hash_file(path)? != digest {
+        return Err(paymerge_pdf::message(
+            "发票在识别后已更改，请重新添加并核对",
+        ));
+    }
+    Ok(input)
 }
 
 fn logo_pixels() -> image::RgbaImage {
@@ -101,6 +118,7 @@ struct App {
     purchases: Vec<PathBuf>,
     payments: Vec<PathBuf>,
     data: Option<InvoiceData>,
+    invoice_digest: String,
     review: Review,
     generation: u64,
     extracting: bool,
@@ -128,17 +146,20 @@ impl App {
             while let Ok(work) = worker.recv() {
                 let completed = match work {
                     Work::Extract(path, generation) => {
-                        Completed::Extract(generation, extract_invoice(&path))
+                        Completed::Extract(generation, inspect_input(&path))
                     }
                     Work::CheckRecords(buy, pay) => Completed::Records(check_records(&buy, &pay)),
                     Work::Merge {
                         invoice,
+                        invoice_digest,
                         buy,
                         pay,
                         output,
                         overwrite,
                     } => {
-                        let result = merge_records(&invoice, &buy, &pay, &output, overwrite);
+                        let result = reviewed_input(&invoice, &invoice_digest).and_then(|_input| {
+                            merge_records(&invoice, &buy, &pay, &output, overwrite)
+                        });
                         Completed::Merge(output, result)
                     }
                 };
@@ -166,6 +187,7 @@ impl App {
             purchases: Vec::new(),
             payments: Vec::new(),
             data: None,
+            invoice_digest: String::new(),
             review: Review::default(),
             generation: 0,
             extracting: false,
@@ -191,6 +213,7 @@ impl App {
         self.purchases.clear();
         self.payments.clear();
         self.data = None;
+        self.invoice_digest.clear();
         self.review = Review::default();
         self.generation += 1;
         self.extracting = false;
@@ -231,6 +254,7 @@ impl App {
     fn set_pdf(&mut self, path: PathBuf) {
         self.pdf = Some(path.clone());
         self.data = None;
+        self.invoice_digest.clear();
         self.review = Review::default();
         self.generation += 1;
         self.extracting = true;
@@ -267,7 +291,8 @@ impl App {
                 Completed::Extract(generation, result) if generation == self.generation => {
                     self.extracting = false;
                     match result {
-                        Ok(data) => {
+                        Ok((data, digest)) => {
+                            self.invoice_digest = digest;
                             self.review = Review::from_invoice(&data);
                             self.set_status("", false);
                             self.data = Some(data);
@@ -351,6 +376,7 @@ impl App {
                 self.set_status("正在合并 PDF…", false);
                 self.enqueue(Work::Merge {
                     invoice,
+                    invoice_digest: self.invoice_digest.clone(),
                     buy: self.purchases.clone(),
                     pay: self.payments.clone(),
                     output,
@@ -663,7 +689,8 @@ mod tests {
         app.generation = 5;
         app.extracting = true;
         app.clear();
-        done.send(Completed::Extract(5, Ok(invoice()))).unwrap();
+        done.send(Completed::Extract(5, Ok((invoice(), "stale".into()))))
+            .unwrap();
         app.completed();
         assert!(app.data.is_none() && app.review.number.is_empty() && !app.extracting);
         app.pdf = Some(directory.path().join("current.pdf"));
@@ -675,6 +702,20 @@ mod tests {
         .unwrap();
         app.completed();
         assert!(app.pdf.is_some() && !app.extracting && app.error);
+    }
+
+    #[test]
+    fn replacing_a_reviewed_invoice_cannot_silently_export_the_new_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("发票.pdf");
+        std::fs::write(&path, b"invoice 1").unwrap();
+        let original = paymerge_pdf::update::hash_file(&path).unwrap();
+        let held = reviewed_input(&path, &original).unwrap();
+        assert!(std::fs::write(&path, b"invoice 2").is_err());
+        drop(held);
+        std::fs::write(&path, b"invoice 2").unwrap();
+        assert!(reviewed_input(&path, &original).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"invoice 2");
     }
 
     #[test]

@@ -230,9 +230,10 @@ impl App {
                     ui.columns(2, |columns| {
                         let number =
                             columns[0].label(RichText::new("票号").size(12.0).color(MUTED));
-                        columns[0]
+                        let number = columns[0]
                             .add(
                                 egui::TextEdit::singleline(&mut self.review.number)
+                                    .id_salt(("invoice_number", self.generation))
                                     .desired_width(f32::INFINITY)
                                     .margin(egui::vec2(10.0, 9.0))
                                     .hint_text("—"),
@@ -240,15 +241,19 @@ impl App {
                             .labelled_by(number.id);
                         let amount =
                             columns[1].label(RichText::new("金额 / 元").size(12.0).color(MUTED));
-                        columns[1]
+                        let amount = columns[1]
                             .add(
                                 egui::TextEdit::singleline(&mut self.review.amount)
+                                    .id_salt(("invoice_amount", self.generation))
                                     .desired_width(f32::INFINITY)
                                     .font(egui::FontId::proportional(19.0))
                                     .margin(egui::vec2(10.0, 7.0))
                                     .hint_text("—"),
                             )
                             .labelled_by(amount.id);
+                        if number.changed() || amount.changed() {
+                            self.review.confirmed = false;
+                        }
                     });
                 });
                 if let Some(data) = &self.data {
@@ -271,6 +276,8 @@ impl App {
                             .size(12.0)
                             .color(SEAL),
                         );
+                        conflict_label(ui, "票号", &data.number);
+                        conflict_label(ui, "金额（元）", &data.amount);
                         ui.checkbox(&mut self.review.confirmed, "已核对原件");
                     }
                     ui.add_space(9.0);
@@ -424,6 +431,25 @@ impl App {
                 }
             });
         });
+    }
+}
+
+fn conflict_label<T: ToString>(ui: &mut egui::Ui, name: &str, field: &Recognition<T>) {
+    if let Recognition::Conflict(values) = field {
+        let mut candidates = values
+            .iter()
+            .take(4)
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("、");
+        if values.len() > 4 {
+            candidates.push('…');
+        }
+        ui.label(
+            RichText::new(format!("{name}候选  {candidates}"))
+                .size(12.0)
+                .color(SEAL),
+        );
     }
 }
 
