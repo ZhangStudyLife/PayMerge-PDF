@@ -2094,6 +2094,7 @@ dependencies = [
  "lzma-rust2",
  "pathdiff",
  "pdfium-render",
+ "png",
  "rfd",
  "semver",
  "serde",

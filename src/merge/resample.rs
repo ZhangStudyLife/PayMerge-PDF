@@ -1,7 +1,8 @@
-//! Separable Lanczos3. Keep just one vertically filtered row of floats, even
-//! for panoramic receipts, instead of an input_width × output_height buffer.
+//! Separable Lanczos3. Accumulate only the active destination rows so neither
+//! extreme aspect ratios nor high source resolutions require a float image.
+use crate::Result;
 use image::RgbImage;
-use std::f32::consts::PI;
+use std::{collections::VecDeque, f32::consts::PI};
 
 fn weights(input: u32, output: u32) -> impl Iterator<Item = (usize, Vec<f32>)> {
     let step = input as f32 / output as f32;
@@ -32,37 +33,56 @@ fn weights(input: u32, output: u32) -> impl Iterator<Item = (usize, Vec<f32>)> {
     })
 }
 
-pub(super) fn resize(image: RgbImage, width: u32, height: u32) -> RgbImage {
-    if image.dimensions() == (width, height) {
-        return image;
-    }
-    let horizontal: Vec<_> = weights(image.width(), width).collect();
-    let vertical = weights(image.height(), height);
-    let stride = 3 * image.width() as usize;
-    let mut row = vec![0.0_f32; stride];
+pub(super) fn resize(
+    (input_w, input_h): (u32, u32),
+    (width, height): (u32, u32),
+    read: &mut dyn FnMut(&mut [u8]) -> Result<()>,
+) -> Result<RgbImage> {
+    let stride = 3 * input_w as usize;
     let mut output = RgbImage::new(width, height);
-    for ((y, weights), out) in vertical.zip(output.rows_mut()) {
-        row.fill(0.0);
-        for (src, weight) in image.as_raw()[y * stride..]
-            .chunks_exact(stride)
-            .zip(weights)
-        {
-            for (acc, &value) in row.iter_mut().zip(src) {
+    if (input_w, input_h) == (width, height) {
+        for row in output.chunks_exact_mut(stride) {
+            read(row)?;
+        }
+        return Ok(output);
+    }
+    let horizontal: Vec<_> = weights(input_w, width).collect();
+    let mut vertical = weights(input_h, height).peekable();
+    let mut active = VecDeque::new();
+    let mut free = Vec::new();
+    let mut source = vec![0; stride];
+    let mut output_rows = output.rows_mut();
+    for y in 0..input_h as usize {
+        read(&mut source)?;
+        // Each source row contributes to a small, sliding window of output rows.
+        while let Some((_, taps)) = vertical.next_if(|(start, _)| *start == y) {
+            let values = free.pop().unwrap_or_else(|| vec![0.0f32; stride]);
+            active.push_back((taps.into_iter(), values));
+        }
+        for (taps, row) in &mut active {
+            let weight = taps.next().unwrap();
+            for (acc, &value) in row.iter_mut().zip(&source) {
                 *acc += f32::from(value) * weight;
             }
         }
-        let colors = row.as_chunks::<3>().0;
-        for ((x, weights), pixel) in horizontal.iter().zip(out) {
-            let mut rgb = [0.0; 3];
-            for (src, &weight) in colors[*x..].iter().zip(weights) {
-                for channel in 0..3 {
-                    rgb[channel] += src[channel] * weight;
+        while let Some((_, mut row)) = active.pop_front_if(|(taps, _)| taps.len() == 0) {
+            let out = output_rows.next().unwrap();
+            let colors = row.as_chunks::<3>().0;
+            for ((x, weights), pixel) in horizontal.iter().zip(out) {
+                let mut rgb = [0.0; 3];
+                for (src, &weight) in colors[*x..].iter().zip(weights) {
+                    for channel in 0..3 {
+                        rgb[channel] += src[channel] * weight;
+                    }
                 }
+                pixel.0 = rgb.map(|value| (value + 0.5) as u8);
             }
-            pixel.0 = rgb.map(|value| (value + 0.5) as u8);
+            row.fill(0.0);
+            free.push(row);
         }
     }
-    output
+    debug_assert!(output_rows.next().is_none());
+    Ok(output)
 }
 
 #[cfg(test)]
@@ -80,7 +100,13 @@ mod tests {
         });
         for (width, height) in [(1, 1), (1, 83), (21, 7), (73, 91), (103, 100)] {
             let expected = imageops::resize(&source, width, height, FilterType::Lanczos3);
-            let result = resize(source.clone(), width, height);
+            let mut rows = source.chunks_exact(source.width() as usize * 3);
+            let result = resize(source.dimensions(), (width, height), &mut |buf| {
+                buf.copy_from_slice(rows.next().unwrap());
+                Ok(())
+            })
+            .unwrap();
+            assert!(rows.next().is_none());
             assert_eq!(result.dimensions(), expected.dimensions());
             assert!(
                 result

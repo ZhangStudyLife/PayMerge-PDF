@@ -76,8 +76,10 @@ def check_merge_layout(call, root):
         assert image.getpixel((image.width * 3 // 4, image.height * 5 // 8))[1] > 240
         assert image.getpixel((image.width * 3 // 4, image.height * 7 // 8))[2] > 240
 
-    # The first sheet has already been written when the final screenshot fails.
-    (root / "透明.png").write_bytes(b"invalid image")
+    # Reject a corrupt IEND checksum even after rendering every pixel.
+    png = bytearray((root / "透明.png").read_bytes())
+    png[-1] ^= 1
+    (root / "透明.png").write_bytes(png)
     output.write_bytes(b"original")
     before = set(root.iterdir())
     assert call(args + ["--overwrite"], 1)["error"]["code"] == "merge_failed"
