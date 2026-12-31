@@ -214,6 +214,25 @@ fn locked_output_keeps_original_and_removes_partial_file() {
 }
 
 #[test]
+fn a_scan_needs_confirmation_even_when_both_fields_were_read() {
+    use paymerge_pdf::model::OcrStatus;
+    let mut data = from_pages(&[page(&[
+        ("发票号码：00001234", 10.0, 20.0),
+        ("价税合计（小写）¥12.30", 10.0, 50.0),
+    ])]);
+    assert!(!data.needs_review());
+    data.has_text = false;
+    data.ocr = Some(OcrStatus::Used);
+    let mut review = Review::from_invoice(&data);
+    assert!(review.validated(&data).is_err());
+    review.confirmed = true;
+    assert_eq!(
+        review.validated(&data).unwrap(),
+        ("00001234".to_owned(), Money(1230))
+    );
+}
+
+#[test]
 fn no_text_requires_valid_manual_fields_and_confirmation() {
     let data = from_pages(&[PageText { glyphs: vec![] }]);
     let mut review = Review::from_invoice(&data);

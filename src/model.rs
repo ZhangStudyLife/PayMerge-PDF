@@ -122,14 +122,32 @@ impl<T: Clone + PartialEq> Recognition<T> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OcrStatus {
+    Used,
+    Unavailable,
+    Failed,
+    Partial,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InvoiceData {
     pub page_count: usize,
+    /// Only the original PDF text layer counts here, even when OCR succeeds.
     pub has_text: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocr: Option<OcrStatus>,
     pub number: Recognition<String>,
     pub date: Recognition<String>,
     pub amount: Recognition<Money>,
     pub seller: Recognition<String>,
+}
+
+impl InvoiceData {
+    pub fn needs_review(&self) -> bool {
+        self.ocr.is_some() || self.number.value().is_none() || self.amount.value().is_none()
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -159,7 +177,10 @@ impl Review {
         }
         let amount =
             Money::parse(&self.amount).ok_or_else(|| message("金额须为最多两位小数的数字"))?;
-        if (data.number.value().is_none() || data.amount.value().is_none()) && !self.confirmed {
+        if data.needs_review() && !self.confirmed {
+            if data.ocr.is_some() {
+                return Err(message("发票包含扫描页，请核对票号、金额和正负号后确认"));
+            }
             return Err(message(
                 "关键字段未识别或存在冲突，请核对票面、补填后勾选确认",
             ));

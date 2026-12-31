@@ -239,17 +239,8 @@ impl App {
                     self.extracting = false;
                     match result {
                         Ok(data) => {
-                            let uncertain =
-                                data.number.value().is_none() || data.amount.value().is_none();
                             self.review = Review::from_invoice(&data);
-                            self.set_status(
-                                if uncertain {
-                                    "请补填金额与票号"
-                                } else {
-                                    ""
-                                },
-                                false,
-                            );
+                            self.set_status("", false);
                             self.data = Some(data);
                         }
                         Err(error) => self.set_status(error.to_string(), true),
@@ -525,6 +516,7 @@ mod tests {
         InvoiceData {
             page_count: 1,
             has_text: true,
+            ocr: None,
             number: Recognition::Recognized("00000000000000001234".into()),
             amount: Recognition::Recognized(Money(1230)),
             date: Recognition::Recognized("2026-11-20".into()),

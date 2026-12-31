@@ -248,14 +248,20 @@ impl App {
                     });
                 });
                 if let Some(data) = &self.data {
-                    let uncertain = data.number.value().is_none() || data.amount.value().is_none();
-                    if uncertain {
+                    if data.needs_review() {
+                        use paymerge_pdf::model::OcrStatus;
                         ui.add_space(5.0);
                         ui.label(
-                            RichText::new(if data.has_text {
-                                "请核对金额与票号"
-                            } else {
-                                "图片发票，请补填金额与票号"
+                            RichText::new(match data.ocr {
+                                Some(OcrStatus::Used) => "已尝试本机 OCR，请核对票号、金额和正负号",
+                                Some(OcrStatus::Unavailable) => {
+                                    "本机中文 OCR 不可用，请核对并补填票号和金额"
+                                }
+                                Some(OcrStatus::Failed | OcrStatus::Partial) => {
+                                    "扫描页未能全部识别，请核对并补填票号和金额"
+                                }
+                                None if !data.has_text => "图片发票，请补填金额与票号",
+                                None => "字段缺失或有冲突，请核对金额与票号",
                             })
                             .size(12.0)
                             .color(SEAL),
@@ -296,7 +302,7 @@ impl App {
              逐张运行以下命令，将占位符替换为实际值：\n\
              inspect --invoice \"<发票.pdf>\"\n\
              merge --invoice \"<发票.pdf>\" --purchase \"<购买截图>\" --payment \"<支付截图>\" --output-dir \"{output}\" --name \"{name}\" --student-id \"{student_id}\"\n\n\
-             多张截图就重复对应参数。票号或金额缺失、有冲突时让我核对，再用 --number、--amount（元）和 --confirm 补齐。读取 UTF-8 JSON，汇总生成的 PDF 路径和待处理项。",
+             多张截图就重复对应参数。若 requires_confirmation 为 true，先让我核对原件，必要时用 --number、--amount（元）补齐，确认后加 --confirm。仅读取本机文件，不上传材料。读取 UTF-8 JSON，汇总生成的 PDF 路径和待处理项。",
             exe.display()
         )
     }
@@ -308,7 +314,7 @@ impl App {
         let modal = egui::Modal::new(egui::Id::unique("agent_merge")).show(ctx, |ui| {
             ui.set_width(460.0);
             ui.heading("Agent 自动合并");
-            ui.label("复制后粘贴给能访问本机文件的 Agent，并告诉它材料所在目录。");
+            ui.label("提示词含姓名、学号和路径。请仅交给可信的本地 Agent。");
             ui.separator();
             egui::ScrollArea::vertical()
                 .max_height(270.0)

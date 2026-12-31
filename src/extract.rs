@@ -7,6 +7,8 @@ use pdfium_render::prelude::PdfPage;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+#[cfg(windows)]
+mod ocr;
 mod rmb;
 #[cfg(test)]
 mod tests;
@@ -448,10 +450,17 @@ struct Candidates {
 }
 
 impl Candidates {
-    fn add(&mut self, mut page: PageText) {
-        let rows = lines(&mut page);
+    fn add(&mut self, page: PageText) {
         self.page_count += 1;
-        self.has_text |= !rows.is_empty();
+        self.has_text |= page
+            .glyphs
+            .iter()
+            .any(|g| !g.ch.is_whitespace() && !g.ch.is_control());
+        self.add_fields(page);
+    }
+
+    fn add_fields(&mut self, mut page: PageText) {
+        let rows = lines(&mut page);
         labelled(&rows, &["发票号"], number, &mut self.number);
         labelled(&rows, &["开票日期"], date, &mut self.date);
         // Keep both printed totals. Even a one-cent mismatch needs review.
@@ -479,6 +488,7 @@ impl Candidates {
         InvoiceData {
             page_count: self.page_count,
             has_text: self.has_text,
+            ocr: None,
             number: Recognition::from_candidates(self.number),
             date: Recognition::from_candidates(self.date),
             amount: Recognition::from_candidates(self.amount),
@@ -518,26 +528,37 @@ pub(crate) fn page_text(page: &PdfPage<'_>) -> Result<PageText> {
     Ok(PageText { glyphs })
 }
 
-fn visit_pages(path: &Path, mut visit: impl FnMut(PageText)) -> Result<()> {
+fn visit_pages(path: &Path, mut visit: impl FnMut(&PdfPage<'_>, PageText)) -> Result<()> {
     let document = pdf::engine()?.load_pdf_from_file(path, None)?;
     if document.pages().is_empty() {
         return Err(message("PDF 没有页面"));
     }
     // PdfPages::iter() silently stops on a failed page load, hiding later conflicts.
     for index in document.pages().as_range() {
-        visit(page_text(&document.pages().get(index)?)?);
+        let page = document.pages().get(index)?;
+        visit(&page, page_text(&page)?);
     }
     Ok(())
 }
 
 pub fn read_pages(path: &Path) -> Result<Vec<PageText>> {
     let mut pages = Vec::new();
-    visit_pages(path, |page| pages.push(page))?;
+    visit_pages(path, |_, text| pages.push(text))?;
     Ok(pages)
 }
 
 pub fn extract_invoice(path: &Path) -> Result<InvoiceData> {
+    extract_with_ocr(path, true)
+}
+
+pub fn extract_with_ocr(path: &Path, enable_ocr: bool) -> Result<InvoiceData> {
+    #[cfg(windows)]
+    if enable_ocr {
+        return ocr::extract(path);
+    }
+    #[cfg(not(windows))]
+    let _ = enable_ocr;
     let mut candidates = Candidates::default();
-    visit_pages(path, |page| candidates.add(page))?;
+    visit_pages(path, |_, text| candidates.add(text))?;
     Ok(candidates.finish())
 }

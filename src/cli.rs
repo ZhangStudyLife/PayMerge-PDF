@@ -1,7 +1,7 @@
 use getopts::Options;
 use paymerge_pdf::{
     Error,
-    extract::extract_invoice,
+    extract::extract_with_ocr,
     merge::merge_records,
     model::{Review, filename},
 };
@@ -20,6 +20,7 @@ const HELP: &str = "PayMerge-PDF 命令行
   PayMerge-PDF.exe --version
 
 --purchase 和 --payment 可分别重复，按给定顺序排版。
+扫描页尝试使用本机中文 OCR。可加 --no-ocr 只读取 PDF 文本层。
 成功时 stdout 返回 JSON，失败时 stderr 返回 JSON。退出码 0 成功、1 处理失败、2 参数错误。";
 
 struct CliError {
@@ -90,6 +91,7 @@ fn execute(args: &[OsString]) -> Result<(), CliError> {
     }
     let mut options = Options::new();
     options.reqopt("", "invoice", "发票 PDF", "FILE");
+    options.optflag("", "no-ocr", "仅读取 PDF 文本层，跳过本机 OCR");
     if command == "merge" {
         options.optmulti("", "purchase", "购买记录图片（至少一张，可重复）", "IMG");
         options.optmulti("", "payment", "支付记录图片（至少一张，可重复）", "IMG");
@@ -105,7 +107,11 @@ fn execute(args: &[OsString]) -> Result<(), CliError> {
         options.optopt("", "group", "旧版命名参数，与 --student-id 互斥", "GROUP");
         options.optopt("", "number", "核对后的完整发票号码（8～20 位）", "NUMBER");
         options.optopt("", "amount", "核对后的金额（元，最多两位小数）", "AMOUNT");
-        options.optflag("", "confirm", "已核对原件（票号或金额缺失、冲突时必需）");
+        options.optflag(
+            "",
+            "confirm",
+            "已核对原件（扫描页、票号或金额缺失、冲突时必需）",
+        );
         options.optflag("", "overwrite", "允许覆盖已有输出");
     }
     if args.len() == 2 && (args[1] == "--help" || args[1] == "-h") {
@@ -123,10 +129,15 @@ fn execute(args: &[OsString]) -> Result<(), CliError> {
         )));
     }
     let invoice = PathBuf::from(opts.opt_str("invoice").unwrap());
-    let read_invoice =
-        || extract_invoice(&invoice).map_err(|e| CliError::new("invoice_read_failed", e));
+    let read_invoice = || {
+        extract_with_ocr(&invoice, !opts.opt_present("no-ocr"))
+            .map_err(|e| CliError::new("invoice_read_failed", e))
+    };
     if command == "inspect" {
-        println!("{}", json!(read_invoice()?));
+        let data = read_invoice()?;
+        let mut output = json!(data);
+        output["requires_confirmation"] = json!(data.needs_review());
+        println!("{output}");
         return Ok(());
     }
     let purchases = opts.opt_strs("purchase");

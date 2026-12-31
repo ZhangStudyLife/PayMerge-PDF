@@ -12,6 +12,32 @@ import pypdfium2
 from reportlab.pdfgen import canvas
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.lib.utils import ImageReader
+
+
+def check_scan(call, root, invoice):
+    with closing(pypdfium2.PdfDocument(root / invoice)) as original:
+        pixels = original[0].render(scale=3).to_pil().convert("RGB")
+    scan = "扫描件.pdf"
+    pdf = canvas.Canvas(str(root / scan), pagesize=(pixels.width, pixels.height))
+    pdf.drawImage(ImageReader(pixels), 0, 0)
+    pdf.showPage()
+    pdf.save()
+
+    inspect = ["inspect", "--invoice", scan]
+    offline = call(inspect + ["--no-ocr"])
+    assert not offline["has_text"] and "ocr" not in offline and offline["requires_confirmation"]
+    assert offline["number"]["status"] == offline["amount"]["status"] == "missing"
+    read = call(inspect)
+    assert read["ocr"] in ("used", "unavailable"), read
+    assert not read["has_text"] and read["requires_confirmation"]
+    # Language availability and glyph results vary by Windows installation.
+    # Supplying both fields still cannot bypass the human review of a scan.
+    args = ["merge", "--invoice", scan, "--purchase", "购买 图.png", "--payment", "支付 图.jpg",
+            "--output", "扫描合并.pdf", "--number", "00001234", "--amount", "12.30"]
+    assert call(args, 1)["error"]["code"] == "review_required"
+    assert not (root / "扫描合并.pdf").exists()
+    assert call(args + ["--confirm"])["page_count"] == 1
 
 
 def check_merge_layout(call, root):
@@ -86,6 +112,8 @@ def check_cli(exe, root):
     assert data["number"] == {"status": "recognized", "values": "00001234"}
     assert data["amount"] == {"status": "recognized", "values": 1230}
     assert data["has_text"] and data["page_count"] == 2
+    assert "ocr" not in data and not data["requires_confirmation"]
+    check_scan(call, root, invoice)
     assert call(merge, 2)["error"]["code"] == "invalid_arguments"
     named = ["--output-dir", ".", "--name", "张三", "--student-id", "00260001"]
     merged = call(merge + named)
