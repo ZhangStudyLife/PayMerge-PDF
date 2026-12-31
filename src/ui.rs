@@ -1033,13 +1033,13 @@ mod tests {
                 ["已识别", "未识别", "存在冲突，请核对"][state]
             );
         }
-        #[cfg(windows)]
+        #[cfg(all(windows, feature = "previews"))]
         if let Some(directory) = std::env::var_os("PAYMERGE_PREVIEW_DIR") {
             export_previews(Path::new(&directory));
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "previews"))]
     fn export_previews(output: &Path) {
         use egui_kittest::Harness;
         std::fs::create_dir_all(output).unwrap();
@@ -1047,6 +1047,7 @@ mod tests {
             ("workspace-empty", false, false),
             ("workspace-ready", true, false),
             ("settings", false, true),
+            ("record-check", true, false),
         ] {
             let directory = tempfile::tempdir().unwrap();
             std::fs::create_dir(directory.path().join("报销材料")).unwrap();
@@ -1076,6 +1077,17 @@ mod tests {
                 app.review = Review::from_invoice(app.data.as_ref().unwrap());
                 app.status = "".into();
             }
+            if name == "record-check" {
+                let single = |amount| paymerge_pdf::extract::RecordGroup {
+                    amounts: vec![Recognition::Recognized(Money(amount))],
+                    total: Some(Money(amount)),
+                    duplicate: false,
+                };
+                app.record_check = Some(RecordCheck {
+                    purchases: single(1230),
+                    payments: single(1130),
+                });
+            }
             let mut harness = Harness::builder()
                 .with_size(egui::vec2(860.0, 650.0))
                 .with_context_setup(view::configure_context)
@@ -1084,6 +1096,7 @@ mod tests {
                         app.panels(ui);
                         let context = ui.ctx().clone();
                         app.configuration(&context);
+                        app.record_dialog(&context);
                     },
                     app,
                 );

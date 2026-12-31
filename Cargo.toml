@@ -10,6 +10,8 @@ default-run = "paymerge-pdf"
 [features]
 default = ["desktop"]
 desktop = ["dep:eframe", "dep:rfd", "dep:getopts"]
+# Only generating the documentation PNGs requires a GPU renderer.
+previews = ["egui_kittest/wgpu"]
 
 [dependencies]
 getopts = { version = "0.2", optional = true }
@@ -39,7 +41,7 @@ windows = { version = "0.62", features = ["Globalization", "Graphics_Imaging", "
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Threading"] }
 
 [target.'cfg(windows)'.dev-dependencies]
-egui_kittest = { version = "=0.37.0", features = ["wgpu", "snapshot"] }
+egui_kittest = { version = "=0.37.0", default-features = false }
 
 [[bin]]
 name = "paymerge-pdf"
