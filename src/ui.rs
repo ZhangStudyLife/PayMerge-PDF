@@ -1,11 +1,9 @@
 use eframe::egui::{self, Color32, RichText};
-#[cfg(test)]
-use paymerge_pdf::model::Recognition;
 use paymerge_pdf::{
     config::{Config, numbered_path, validate_personal},
-    extract::extract_invoice,
+    extract::{RecordCheck, check_records, extract_invoice},
     merge::merge_records,
-    model::{InvoiceData, Review, filename},
+    model::{InvoiceData, Recognition, Review, filename},
 };
 use std::{
     path::{Path, PathBuf},
@@ -14,6 +12,7 @@ use std::{
     time::Duration,
 };
 
+mod records;
 mod update_view;
 mod view;
 use update_view::Updates;
@@ -23,6 +22,7 @@ const MUTED: Color32 = Color32::from_rgb(116, 112, 104);
 
 enum Work {
     Extract(PathBuf, u64),
+    CheckRecords(Vec<PathBuf>, Vec<PathBuf>),
     Merge {
         invoice: PathBuf,
         buy: Vec<PathBuf>,
@@ -34,6 +34,7 @@ enum Work {
 
 enum Completed {
     Extract(u64, paymerge_pdf::Result<InvoiceData>),
+    Records(paymerge_pdf::Result<Option<RecordCheck>>),
     Merge(PathBuf, paymerge_pdf::Result<usize>),
 }
 
@@ -104,6 +105,8 @@ struct App {
     review: Review,
     generation: u64,
     extracting: bool,
+    checking_records: bool,
+    record_check: Option<RecordCheck>,
     merging: bool,
     status: String,
     error: bool,
@@ -128,6 +131,7 @@ impl App {
                     Work::Extract(path, generation) => {
                         Completed::Extract(generation, extract_invoice(&path))
                     }
+                    Work::CheckRecords(buy, pay) => Completed::Records(check_records(&buy, &pay)),
                     Work::Merge {
                         invoice,
                         buy,
@@ -166,6 +170,8 @@ impl App {
             review: Review::default(),
             generation: 0,
             extracting: false,
+            checking_records: false,
+            record_check: None,
             merging: false,
             status,
             error,
@@ -181,6 +187,7 @@ impl App {
     }
 
     fn clear(&mut self) {
+        self.record_check = None;
         self.pdf = None;
         self.purchases.clear();
         self.payments.clear();
@@ -228,12 +235,35 @@ impl App {
         self.review = Review::default();
         self.generation += 1;
         self.extracting = true;
-        let _ = self.sender.send(Work::Extract(path, self.generation));
         self.set_status("识别中…", false);
+        self.enqueue(Work::Extract(path, self.generation));
+    }
+
+    fn enqueue(&mut self, work: Work) {
+        if self.sender.send(work).is_err() {
+            self.worker_stopped();
+        }
+    }
+
+    fn worker_stopped(&mut self) {
+        self.extracting = false;
+        self.checking_records = false;
+        self.merging = false;
+        self.set_status("处理任务异常中断，请重新启动合票", true);
     }
 
     fn completed(&mut self) {
-        while let Ok(result) = self.receiver.try_recv() {
+        loop {
+            let result = match self.receiver.try_recv() {
+                Ok(result) => result,
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    if self.extracting || self.checking_records || self.merging {
+                        self.worker_stopped();
+                    }
+                    break;
+                }
+            };
             match result {
                 Completed::Extract(generation, result) if generation == self.generation => {
                     self.extracting = false;
@@ -247,6 +277,17 @@ impl App {
                     }
                 }
                 Completed::Extract(..) => {}
+                Completed::Records(result) => {
+                    self.checking_records = false;
+                    match result {
+                        Ok(Some(check)) => {
+                            self.record_check = Some(check);
+                            self.set_status("", false);
+                        }
+                        Ok(None) => self.set_status("本机中文 OCR 不可用，请手动核对截图", true),
+                        Err(error) => self.set_status(error.to_string(), true),
+                    }
+                }
                 Completed::Merge(path, result) => {
                     self.merging = false;
                     match result {
@@ -309,7 +350,7 @@ impl App {
                 }
                 self.merging = true;
                 self.set_status("正在合并 PDF…", false);
-                let _ = self.sender.send(Work::Merge {
+                self.enqueue(Work::Merge {
                     invoice,
                     buy: self.purchases.clone(),
                     pay: self.payments.clone(),
@@ -456,7 +497,12 @@ impl eframe::App for App {
         if self.merging && context.input(|input| input.viewport().close_requested()) {
             context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
-        if !self.merging && self.settings.is_none() && self.agent_prompt.is_none() {
+        if !self.merging
+            && !self.checking_records
+            && self.record_check.is_none()
+            && self.settings.is_none()
+            && self.agent_prompt.is_none()
+        {
             let files = context.input(|input| {
                 input
                     .raw
@@ -472,6 +518,7 @@ impl eframe::App for App {
         self.panels(ui);
         self.configuration(&context);
         self.agent_dialog(&context);
+        self.record_dialog(&context);
         view::notices_window(&context, &mut self.show_notices);
         let pending = self.pdf.is_some()
             || !self.purchases.is_empty()
@@ -481,7 +528,12 @@ impl eframe::App for App {
         if self.updates.dialog(pending) {
             context.send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        if self.extracting || self.merging || self.updates.checking || self.updates.downloading {
+        if self.extracting
+            || self.checking_records
+            || self.merging
+            || self.updates.checking
+            || self.updates.downloading
+        {
             context.request_repaint_after(Duration::from_millis(100));
         } else {
             context.request_repaint_after(Duration::from_secs(60));
@@ -624,6 +676,70 @@ mod tests {
         .unwrap();
         app.completed();
         assert!(app.pdf.is_some() && !app.extracting && app.error);
+    }
+
+    #[test]
+    fn worker_failure_unblocks_the_workspace_and_keeps_materials() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, work, done) = app(directory.path());
+        drop(work);
+        drop(done);
+        app.set_pdf(directory.path().join("发票.pdf"));
+        assert!(app.error && !app.extracting && app.pdf.is_some());
+        app.merging = true;
+        app.completed();
+        assert!(app.error && !app.merging && app.pdf.is_some());
+    }
+
+    #[test]
+    fn checking_receipts_never_replaces_reviewed_invoice_values() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        use paymerge_pdf::extract::RecordGroup;
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, work, done) = app(directory.path());
+        app.data = Some(invoice());
+        app.review = Review::from_invoice(app.data.as_ref().unwrap());
+        app.purchases.push("购买记录.png".into());
+        app.payments.push("支付记录.jpg".into());
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(760.0, 590.0))
+            .with_context_setup(view::configure_context)
+            .build_ui_state(
+                |ui, app: &mut App| {
+                    app.completed();
+                    app.panels(ui);
+                    app.record_dialog(ui.ctx());
+                },
+                app,
+            );
+        harness.get_by_label("核对截图金额").click();
+        // The worker spinner deliberately keeps requesting a repaint.
+        harness.run_steps(3);
+        assert!(
+            matches!(work.try_recv(), Ok(Work::CheckRecords(buy, pay)) if buy.len() == 1 && pay.len() == 1)
+        );
+        assert!(harness.state().checking_records && !harness.state().can_output());
+        done.send(Completed::Records(Ok(Some(RecordCheck {
+            purchases: RecordGroup {
+                amounts: vec![Recognition::Recognized(Money(900))],
+                total: Some(Money(900)),
+                duplicate: false,
+            },
+            payments: RecordGroup {
+                amounts: vec![Recognition::Missing],
+                ..Default::default()
+            },
+        }))))
+        .unwrap();
+        harness.step();
+        harness.run();
+        assert!(harness.state().record_check.is_some());
+        harness.get_by_label("关闭").click();
+        harness.run();
+        let state = harness.state();
+        assert!(state.record_check.is_none() && !state.checking_records);
+        assert_eq!(state.review.amount, "12.30");
+        assert!(!state.review.confirmed);
     }
 
     #[test]

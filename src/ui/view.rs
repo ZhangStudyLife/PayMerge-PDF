@@ -75,8 +75,9 @@ fn record_card(ui: &mut egui::Ui, label: &str, files: &mut Vec<PathBuf>, enabled
 }
 
 impl App {
-    fn can_output(&self) -> bool {
+    pub(super) fn can_output(&self) -> bool {
         !self.merging
+            && !self.checking_records
             && !self.extracting
             && !self.purchases.is_empty()
             && !self.payments.is_empty()
@@ -94,7 +95,7 @@ impl App {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(PAPER).inner_margin(30))
             .show(ui, |ui| {
-                if self.settings.is_some() {
+                if self.settings.is_some() || self.checking_records || self.record_check.is_some() {
                     ui.disable();
                 }
                 egui::Panel::bottom("output")
@@ -192,7 +193,10 @@ impl App {
                         self.clear();
                         self.set_status("", false);
                     }
-                    if self.extracting {
+                    if !self.purchases.is_empty() || !self.payments.is_empty() {
+                        self.check_records_button(ui);
+                    }
+                    if self.extracting || self.checking_records {
                         ui.spinner();
                     }
                 });

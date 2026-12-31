@@ -145,6 +145,13 @@ def check_cli(exe, root):
     assert data["amount"] == {"status": "recognized", "values": 1230}
     assert data["has_text"] and data["page_count"] == 2
     assert "ocr" not in data and not data["requires_confirmation"]
+    records = ["inspect", "--invoice", invoice, "--purchase", "购买 图.png", "--purchase", "购买 图.png"]
+    assert call(records + ["--no-ocr"], 2)["error"]["code"] == "invalid_arguments"
+    checked = call(records)
+    assert checked["amount"] == data["amount"] and "records" in checked
+    if checked["records"] is not None:
+        group = checked["records"]["purchases"]
+        assert group["duplicate"] and group["total"] is None and len(group["amounts"]) == 2
     check_scan(call, root, invoice)
     assert call(merge, 2)["error"]["code"] == "invalid_arguments"
     named = ["--output-dir", ".", "--name", "张三", "--student-id", "00260001"]

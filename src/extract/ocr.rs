@@ -71,7 +71,7 @@ impl Drop for Apartment {
     }
 }
 
-struct Engine {
+pub(super) struct Engine {
     engine: OcrEngine,
     max_side: i32,
     // Drop WinRT objects before uninitializing the thread.
@@ -79,7 +79,7 @@ struct Engine {
 }
 
 impl Engine {
-    fn new() -> Option<Self> {
+    pub(super) fn new() -> Option<Self> {
         // SAFETY: this instance is local to one synchronous extraction. The guard
         // balances both S_OK and S_FALSE, including language lookup failures.
         unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.ok()?;
@@ -165,7 +165,11 @@ impl Engine {
         Ok(Candidates::default())
     }
 
-    fn recognize(&self, pixels: GrayImage) -> Result<PageText> {
+    pub(super) fn max_side(&self) -> u32 {
+        self.max_side as u32
+    }
+
+    pub(super) fn recognize(&self, pixels: GrayImage) -> Result<PageText> {
         self.words(pixels).map_err(|err| message(err.to_string()))
     }
 

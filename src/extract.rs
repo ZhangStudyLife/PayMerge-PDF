@@ -11,6 +11,10 @@ use std::path::Path;
 mod ocr;
 #[cfg(windows)]
 mod qr;
+#[cfg(windows)]
+mod receipts;
+#[cfg(windows)]
+pub use receipts::{RecordCheck, RecordGroup, check_records};
 mod rmb;
 #[cfg(test)]
 mod tests;

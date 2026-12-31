@@ -1,7 +1,7 @@
 use getopts::Options;
 use paymerge_pdf::{
     Error,
-    extract::extract_with_ocr,
+    extract::{check_records, extract_with_ocr},
     merge::merge_records,
     model::{Review, filename},
 };
@@ -13,7 +13,7 @@ use std::{
 };
 
 const HELP: &str = "PayMerge-PDF 命令行
-  PayMerge-PDF.exe inspect --invoice FILE
+  PayMerge-PDF.exe inspect --invoice FILE [--purchase IMG] [--payment IMG]
   PayMerge-PDF.exe merge --invoice FILE --purchase IMG --payment IMG --output FILE
   PayMerge-PDF.exe merge --invoice FILE --purchase IMG --payment IMG --output-dir DIR --name NAME --student-id ID
   PayMerge-PDF.exe <命令> --help
@@ -21,6 +21,7 @@ const HELP: &str = "PayMerge-PDF 命令行
 
 --purchase 和 --payment 可分别重复，按给定顺序排版。
 扫描页尝试使用本机中文 OCR。可加 --no-ocr 只读取 PDF 文本层。
+inspect 传入截图时另行核对实付金额，不修改发票字段。
 成功时 stdout 返回 JSON，失败时 stderr 返回 JSON。退出码 0 成功、1 处理失败、2 参数错误。";
 
 struct CliError {
@@ -92,9 +93,9 @@ fn execute(args: &[OsString]) -> Result<(), CliError> {
     let mut options = Options::new();
     options.reqopt("", "invoice", "发票 PDF", "FILE");
     options.optflag("", "no-ocr", "仅读取 PDF 文本层，跳过本机 OCR");
+    options.optmulti("", "purchase", "购买记录图片（可重复）", "IMG");
+    options.optmulti("", "payment", "支付记录图片（可重复）", "IMG");
     if command == "merge" {
-        options.optmulti("", "purchase", "购买记录图片（至少一张，可重复）", "IMG");
-        options.optmulti("", "payment", "支付记录图片（至少一张，可重复）", "IMG");
         options.optopt("", "output", "指定输出文件", "FILE");
         options.optopt(
             "",
@@ -133,15 +134,26 @@ fn execute(args: &[OsString]) -> Result<(), CliError> {
         extract_with_ocr(&invoice, !opts.opt_present("no-ocr"))
             .map_err(|e| CliError::new("invoice_read_failed", e))
     };
+    let purchases = opts.opt_strs("purchase");
+    let payments = opts.opt_strs("payment");
     if command == "inspect" {
+        let with_records = !purchases.is_empty() || !payments.is_empty();
+        if with_records && opts.opt_present("no-ocr") {
+            return Err(CliError::usage(
+                "核对截图需要本机 OCR，不能同时指定 --no-ocr",
+            ));
+        }
         let data = read_invoice()?;
         let mut output = json!(data);
         output["requires_confirmation"] = json!(data.needs_review());
+        if with_records {
+            let check = check_records(&purchases, &payments)
+                .map_err(|e| CliError::new("record_check_failed", e))?;
+            output["records"] = json!(check);
+        }
         println!("{output}");
         return Ok(());
     }
-    let purchases = opts.opt_strs("purchase");
-    let payments = opts.opt_strs("payment");
     if purchases.is_empty() || payments.is_empty() {
         return Err(CliError::usage(
             "--purchase 和 --payment 各至少需要一张图片",
