@@ -3,7 +3,6 @@ use crate::{
     model::{InvoiceData, Money, Recognition},
     pdf,
 };
-use chrono::NaiveDate;
 use pdfium_render::prelude::PdfPage;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -186,7 +185,12 @@ fn date(text: &str) -> Option<(String, &str)> {
     {
         return None;
     }
-    let date = NaiveDate::from_ymd_opt(year.parse().ok()?, month.parse().ok()?, day.parse().ok()?)?;
+    let date = time::Date::from_calendar_date(
+        year.parse().ok()?,
+        month.parse::<u8>().ok()?.try_into().ok()?,
+        day.parse().ok()?,
+    )
+    .ok()?;
     Some((date.to_string(), rest))
 }
 
