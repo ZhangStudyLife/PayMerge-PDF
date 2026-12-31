@@ -13,5 +13,7 @@ export CC_x86_64_pc_windows_gnullvm="$PAYMERGE_ROOT/.tools/llvm-mingw/bin/x86_64
 export AR_x86_64_pc_windows_gnullvm="$PAYMERGE_ROOT/.tools/llvm-mingw/bin/llvm-ar"
 export PAYMERGE_PDFIUM_VERSION=8244
 export PAYMERGE_PDFIUM_DIR="$PAYMERGE_ROOT/.tools/pdfium-linux/lib"
+export PAYMERGE_ZSTD_VERSION=1.6.0
+export PAYMERGE_ZSTD="$PAYMERGE_ROOT/.tools/zstd-$PAYMERGE_ZSTD_VERSION/programs/zstd"
 export PYTHONDONTWRITEBYTECODE=1
 mkdir -p "$TMPDIR" "$XDG_CACHE_HOME"

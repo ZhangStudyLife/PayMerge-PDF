@@ -1,6 +1,7 @@
 """Build compressed, embedded resources; no runtime files are shipped next to the EXE."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import struct
@@ -11,12 +12,12 @@ import tempfile
 def pack(name, content):
     # Keep the decompressor's history small on the startup path.
     target = destination / (name + '.zst')
-    if target.is_file():
-        stored = subprocess.run(['zstd', '-qdc', '--memory=4MB', str(target)], capture_output=True)
+    if cache_current and target.is_file():
+        stored = subprocess.run([zstd, '-qdc', '--memory=4MB', str(target)], capture_output=True)
         if stored.returncode == 0 and stored.stdout == content:
             return
     log = 22 if name == 'han' else 20
-    subprocess.run(['zstd', '-q', '-19', '--single-thread', '--zstd=wlog=' + str(log),
+    subprocess.run([zstd, '-q', '-19', '--single-thread', '--zstd=wlog=' + str(log),
                     '--stream-size=' + str(len(content)), '-f', '-o', str(target)],
                    input=content, check=True)
 
@@ -36,6 +37,10 @@ def window_icon():
 ROOT = Path(__file__).resolve().parents[1]
 destination = ROOT / '.cache/bundle'
 destination.mkdir(parents=True, exist_ok=True)
+zstd = os.environ['PAYMERGE_ZSTD']
+stamp = destination / 'pack.sha256'
+recipe = hashlib.sha256(Path(__file__).read_bytes() + os.environ['PAYMERGE_ZSTD_VERSION'].encode()).hexdigest()
+cache_current = stamp.is_file() and stamp.read_text() == recipe
 ink = json.loads((ROOT / 'assets/ink-font-source.json').read_text(encoding='utf-8'))
 if hashlib.sha256((ROOT / 'assets/PayMergeInk.ttf').read_bytes()).hexdigest() != ink['output_sha256']:
     raise RuntimeError('PayMerge Ink does not match its recorded digest')
@@ -70,6 +75,8 @@ with tempfile.TemporaryDirectory(prefix='embedded-licenses-', dir=ROOT / '.tmp')
     }
     for name, content in files.items():
         pack(name, content)
+    if not cache_current:
+        stamp.write_text(recipe)
     digest = hashlib.sha256(files['pdfium']).hexdigest() + '\n'
     digest_file = destination / 'pdfium.sha256'
     if not digest_file.exists() or digest_file.read_text() != digest:

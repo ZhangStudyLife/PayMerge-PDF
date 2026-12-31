@@ -44,7 +44,7 @@
 
 GitHub Actions 在 PR 和 `main` 推送时运行 Linux 检查、Windows CLI、原生库和离屏界面测试、升级回滚以及 Rust 供应链审计。维护者从 `main` 手动发版，默认预演。正式发布包含 SHA-256 文件、CycloneDX SBOM 和应用内更新清单。[构建记录](https://github.com/ZhangStudyLife/PayMerge-PDF/actions/workflows/windows.yml) · [发版步骤](CONTRIBUTING.md#正式发版)
 
-在 Linux x64 上交叉构建。Ubuntu 24.04 需安装 `build-essential`、`curl`、`python3`、`xz-utils`、`zstd`、`pkg-config` 和 `libssl-dev`。Linux 验证使用系统 OpenSSL，Windows 客户端使用系统 TLS。项目脚本准备 Rust 和 LLVM-MinGW，构建缓存默认留在项目内。
+在 Linux x64 上交叉构建。Ubuntu 24.04 需安装 `build-essential`、`curl`、`python3`、`xz-utils`、`pkg-config` 和 `libssl-dev`。Linux 验证使用系统 OpenSSL，Windows 客户端使用系统 TLS。项目脚本准备 Rust、LLVM-MinGW 和 Zstandard 1.6.0，构建缓存默认留在项目内。
 
 ```bash
 bash scripts/setup.sh

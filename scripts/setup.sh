@@ -39,6 +39,18 @@ for platform in linux win; do
     mkdir -p ".tools/pdfium-$platform"
     tar -xzf "$archive" -C ".tools/pdfium-$platform"
 done
+# Different host zstd versions produce different bytes even at the same level.
+if [[ ! -x "$PAYMERGE_ZSTD" ]]; then
+    archive="$PAYMERGE_ROOT/.cache/downloads/zstd-$PAYMERGE_ZSTD_VERSION.tar.gz"
+    download "https://github.com/facebook/zstd/releases/download/v$PAYMERGE_ZSTD_VERSION/zstd-$PAYMERGE_ZSTD_VERSION.tar.gz" \
+        "$archive" 2ba599ae2a257976278e7e71e998433a387bfd18aa7b78678229fd5d84f5e9b8
+    zstd_dir="$PAYMERGE_ROOT/.tools/zstd-$PAYMERGE_ZSTD_VERSION"
+    mkdir -p "$zstd_dir"
+    tar -xzf "$archive" --strip-components=1 -C "$zstd_dir"
+    # libzstd.mk otherwise splits the absolute source path at spaces.
+    make -s -j4 -C "$zstd_dir/programs" LIB_SRCDIR=../lib zstd
+fi
+"$PAYMERGE_ZSTD" --version
 python3 scripts/setup_font.py
 fonttools="$PAYMERGE_ROOT/.cache/downloads/fonttools-4.69.1-py3-none-any.whl"
 download "https://files.pythonhosted.org/packages/43/ef/3575cacafe63d7d78b639e815bb3637cd0a66c6365efc5aed636a92cdb12/fonttools-4.69.1-py3-none-any.whl" \
