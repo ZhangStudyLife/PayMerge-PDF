@@ -417,16 +417,16 @@ impl App {
 }
 
 pub(super) fn configure_context(context: &egui::Context) {
-    let mut fonts = egui::FontDefinitions::default();
-    fonts.font_data.insert(
-        "noto-sc".into(),
-        egui::FontData::from_owned(paymerge_pdf::bundle::font_data())
-            .tweak(egui::FontTweak {
-                coords: egui::epaint::text::VariationCoords::new([("wght", 400.0)]),
-                ..Default::default()
-            })
-            .into(),
-    );
+    use egui::epaint::text::{FallbackRequest, FontInsert};
+    use std::sync::{Arc, LazyLock};
+    static PRIMARY: LazyLock<egui::FontData> =
+        LazyLock::new(|| egui::FontData::from_owned(paymerge_pdf::bundle::font_data()));
+    static HAN: LazyLock<egui::FontData> =
+        LazyLock::new(|| egui::FontData::from_owned(paymerge_pdf::bundle::han_data()));
+    let mut fonts = egui::FontDefinitions::empty();
+    fonts
+        .font_data
+        .insert("noto-sc".into(), PRIMARY.clone().into());
     fonts
         .families
         .get_mut(&egui::FontFamily::Proportional)
@@ -446,6 +446,12 @@ pub(super) fn configure_context(context: &egui::Context) {
         vec!["ink".into(), "noto-sc".into()],
     );
     context.set_fonts(fonts);
+    context.add_font_provider(Arc::new(|request: &FallbackRequest<'_>| {
+        let first = request.cluster.chars().next()?;
+        (0x3400..=0x9fff)
+            .contains(&(first as u32))
+            .then(|| FontInsert::new("noto-sc-han", HAN.clone(), Vec::new()))
+    }));
     let mut style = (*context.global_style()).clone();
     style.visuals = egui::Visuals::light();
     style.visuals.override_text_color = Some(ACCENT);

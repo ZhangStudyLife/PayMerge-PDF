@@ -1,4 +1,5 @@
 """Add the native DLL and font files embedded in the Windows executable."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -34,14 +35,16 @@ embedded = [
         "BSD-3-Clause", f"https://github.com/bblanchon/pdfium-binaries/releases/tag/chromium/{pdfium}",
     ),
     component(
-        "Noto Sans SC", "file", font["revision"], font["NotoSansSC.ttf"], "OFL-1.1",
-        f"{font['repository']}/blob/{font['revision']}/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf",
-    ),
-    component(
         "PayMerge Ink", "file", ink["revision"], ink["output_sha256"], "OFL-1.1",
         f"{ink['repository']}/blob/{ink['revision']}/{ink['source']}",
     ),
 ]
+for name, filename in [("PayMerge Sans", "font.ttf"), ("PayMerge Han", "han.ttf")]:
+    digest = hashlib.sha256((Path(".cache/bundle") / filename).read_bytes()).hexdigest()
+    embedded.append(component(
+        name, "file", font["revision"], digest, "OFL-1.1",
+        f"{font['repository']}/blob/{font['revision']}/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf",
+    ))
 bom["components"].extend(embedded)
 root = next(dependency for dependency in bom["dependencies"] if dependency["ref"] == application["bom-ref"])
 for item in embedded:

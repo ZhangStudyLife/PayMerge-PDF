@@ -4,7 +4,7 @@ use std::path::PathBuf;
 #[cfg(windows)]
 use std::{
     fs,
-    io::{Read, Write},
+    io::{self, Read, Write},
 };
 
 pub fn user_data_dir() -> Result<PathBuf> {
@@ -17,20 +17,35 @@ pub fn user_data_dir() -> Result<PathBuf> {
 }
 
 #[cfg(windows)]
+fn decoder(bytes: &[u8]) -> io::Result<lzma_rust2::LzmaReader<&[u8]>> {
+    lzma_rust2::LzmaReader::new_mem_limit(bytes, 5 * 1024, None)
+}
+
+#[cfg(windows)]
 fn decode(bytes: &[u8]) -> Result<Vec<u8>> {
-    let mut output = Vec::new();
-    flate2::read::ZlibDecoder::new(bytes).read_to_end(&mut output)?;
+    let mut reader = decoder(bytes)?;
+    let len = u64::from_le_bytes(bytes[5..13].try_into().unwrap());
+    if len > 16 * 1024 * 1024 {
+        return Err(message("内嵌资源大小无效"));
+    }
+    let mut output = vec![0; len as usize];
+    reader.read_exact(&mut output)?;
     Ok(output)
 }
 
 #[cfg(windows)]
 pub fn font_data() -> Vec<u8> {
-    decode(include_bytes!("../.cache/bundle/font.bin")).expect("embedded font is valid")
+    decode(include_bytes!("../.cache/bundle/font.lzma")).expect("embedded font is valid")
+}
+
+#[cfg(windows)]
+pub fn han_data() -> Vec<u8> {
+    decode(include_bytes!("../.cache/bundle/han.lzma")).expect("embedded Han font is valid")
 }
 
 #[cfg(windows)]
 pub fn notices() -> Result<String> {
-    String::from_utf8(decode(include_bytes!("../.cache/bundle/notices.bin"))?)
+    String::from_utf8(decode(include_bytes!("../.cache/bundle/notices.lzma"))?)
         .map_err(|error| message(error.to_string()))
 }
 
@@ -41,7 +56,6 @@ pub fn pdfium_directory() -> Result<PathBuf> {
 
 #[cfg(windows)]
 fn materialize_pdfium(root: &std::path::Path) -> Result<PathBuf> {
-    use sha2::{Digest, Sha256};
     const EXPECTED: &str = include_str!("../.cache/bundle/pdfium.sha256");
     let directory = root.join(EXPECTED.trim());
     fs::create_dir_all(&directory)?;
@@ -49,13 +63,13 @@ fn materialize_pdfium(root: &std::path::Path) -> Result<PathBuf> {
     if target.is_file() && crate::update::hash_file(&target)? == EXPECTED.trim() {
         return Ok(directory);
     }
-    let bytes = decode(include_bytes!("../.cache/bundle/pdfium.bin"))?;
-    if crate::update::digest_hex(&Sha256::digest(&bytes)) != EXPECTED.trim() {
+    let mut temporary = tempfile::NamedTempFile::new_in(&directory)?;
+    let mut library = decoder(include_bytes!("../.cache/bundle/pdfium.lzma"))?;
+    io::copy(&mut library, &mut temporary)?;
+    temporary.flush()?;
+    if crate::update::hash_file(temporary.path())? != EXPECTED.trim() {
         return Err(message("内嵌 PDF 引擎校验失败"));
     }
-    let mut temporary = tempfile::NamedTempFile::new_in(&directory)?;
-    temporary.write_all(&bytes)?;
-    temporary.flush()?;
     // Samba-created files need executable access; local caches keep their inherited user ACL.
     let canonical = temporary.path().canonicalize()?;
     if matches!(canonical.components().next(), Some(std::path::Component::Prefix(prefix))

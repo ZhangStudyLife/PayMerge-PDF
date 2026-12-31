@@ -40,6 +40,10 @@ for platform in linux win; do
     tar -xzf "$archive" -C ".tools/pdfium-$platform"
 done
 python3 scripts/setup_font.py
+fonttools="$PAYMERGE_ROOT/.cache/downloads/fonttools-4.69.1-py3-none-any.whl"
+download "https://files.pythonhosted.org/packages/43/ef/3575cacafe63d7d78b639e815bb3637cd0a66c6365efc5aed636a92cdb12/fonttools-4.69.1-py3-none-any.whl" \
+    "$fonttools" 20e9dfac71694d9eeae48bb53c877bdf43b914794d69a769940728a1929cc835
+PYTHONPATH="$fonttools" python3 scripts/build_fonts.py
 rustc --version
 cargo --version
 "$CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER" --version | head -n 1

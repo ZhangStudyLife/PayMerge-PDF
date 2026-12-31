@@ -1,10 +1,27 @@
 """Build compressed, embedded resources; no runtime files are shipped next to the EXE."""
 import hashlib
+import lzma
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
-import zlib
+
+
+def pack(name, content):
+    # The normal CI sequence prepares the same resources three times.
+    target = destination / (name + '.lzma')
+    if target.is_file():
+        try:
+            if lzma.decompress(target.read_bytes(), format=lzma.FORMAT_ALONE, memlimit=5 << 20) == content:
+                return
+        except lzma.LZMAError:
+            pass
+    dictionary = (4 if name == 'han' else 1) << 20
+    compressed = lzma.compress(content, format=lzma.FORMAT_ALONE, filters=[
+        {'id': lzma.FILTER_LZMA1, 'dict_size': dictionary, 'preset': 6},
+    ])
+    # Fill in the standard .lzma length field so the reader can allocate exactly once.
+    target.write_bytes(compressed[:5] + len(content).to_bytes(8, 'little') + compressed[13:])
 
 ROOT = Path(__file__).resolve().parents[1]
 destination = ROOT / '.cache/bundle'
@@ -27,14 +44,12 @@ with tempfile.TemporaryDirectory(prefix='embedded-licenses-', dir=ROOT / '.tmp')
             notices.append('\n' + '=' * 72 + '\n' + source.relative_to(package / 'licenses').as_posix() + '\n' + '=' * 72 + '\n' + text)
     files = {
         'pdfium': (ROOT / '.tools/pdfium-win/bin/pdfium.dll').read_bytes(),
-        'font': (ROOT / 'assets/NotoSansSC.ttf').read_bytes(),
+        'font': (destination / 'font.ttf').read_bytes(),
+        'han': (destination / 'han.ttf').read_bytes(),
         'notices': '\n'.join(notices).encode('utf-8'),
     }
     for name, content in files.items():
-        compressed = zlib.compress(content, 9)
-        target = destination / (name + '.bin')
-        if not target.exists() or target.read_bytes() != compressed:
-            target.write_bytes(compressed)
+        pack(name, content)
     digest = hashlib.sha256(files['pdfium']).hexdigest() + '\n'
     digest_file = destination / 'pdfium.sha256'
     if not digest_file.exists() or digest_file.read_text() != digest:
