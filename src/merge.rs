@@ -1,5 +1,6 @@
 mod output;
 mod records;
+mod resample;
 
 use crate::{Result, message, pdf};
 use output::Output;

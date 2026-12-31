@@ -1,9 +1,7 @@
-use super::{Output, Rect};
+use super::{Output, Rect, resample};
 use crate::{Result, message};
 use image::{
-    DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, RgbImage,
-    imageops::{self, FilterType},
-    metadata::Orientation,
+    DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, RgbImage, metadata::Orientation,
 };
 use std::{fs::File, io::BufReader, path::Path};
 
@@ -82,12 +80,7 @@ pub(super) fn draw(output: &mut Output, path: &Path, area: Rect) -> Result<()> {
     let (width, height) = oriented_size((rect.width, rect.height), orientation);
     let image = white_rgb(DynamicImage::from_decoder(decoder)?);
     // Rotating after the fit bounds any temporary buffer by the output slot size.
-    let mut fitted = DynamicImage::ImageRgb8(imageops::resize(
-        &image,
-        width,
-        height,
-        FilterType::Lanczos3,
-    ));
+    let mut fitted = DynamicImage::ImageRgb8(resample::resize(image, width, height));
     fitted.apply_orientation(orientation);
     output.image(rect, fitted.as_bytes())?;
     Ok(())
