@@ -53,6 +53,11 @@ fn empty_or_malformed_fields_do_not_capture_neighbouring_values() {
         "发票号：123456789012345678901",
         "发票号码：12345678X",
         "发票号码：12345678.00",
+        "发票号码：12345678/123",
+        "发票号码：12345678￥99.99",
+        "原始发票号码：12345678",
+        "对应发票号码：12345678",
+        "红冲发票号码：12345678",
     ] {
         assert_eq!(single(text).number, Recognition::Missing, "{text}");
     }
@@ -65,6 +70,38 @@ fn empty_or_malformed_fields_do_not_capture_neighbouring_values() {
     ]);
     assert_eq!(data.number, Recognition::Missing);
     assert_eq!(data.amount, Recognition::Missing);
+}
+
+#[test]
+fn overlapping_or_split_digits_are_never_a_complete_number() {
+    for second_x in [80.0, 81.0, 170.0] {
+        let data = invoice(&[
+            ("发票号码：", 10.0, 35.0),
+            ("01234567", 80.0, 35.0),
+            ("98765432", second_x, 35.0),
+        ]);
+        assert_eq!(data.number, Recognition::Missing, "{second_x}");
+    }
+}
+
+#[test]
+fn explicit_field_prefixes_can_be_separate_from_their_values() {
+    let data = invoice(&[
+        ("发票号码：№01234567", 0.0, 20.0),
+        ("小写金额：¥", 0.0, 60.0),
+        ("-123.45", 95.0, 60.0),
+        ("大写金额：负壹佰贰拾叁元肆角伍分", 0.0, 100.0),
+    ]);
+    assert_eq!(data.number.value().map(String::as_str), Some("01234567"));
+    assert_eq!(data.amount.value(), Some(&Money(-12345)));
+    assert_eq!(
+        single("小写金额：¥123.45").amount.value(),
+        Some(&Money(12345))
+    );
+    assert_eq!(
+        single("大写金额：负壹佰元整").amount.value(),
+        Some(&Money(-10000))
+    );
 }
 
 #[test]
@@ -120,6 +157,8 @@ fn date_requires_a_complete_calendar_date_with_consistent_separators() {
         "2024年02月29日",
         "2024.2.29",
         "2024-2-29",
+        "2024年2月29日 15:20:30",
+        "2024-02-29 15:20",
     ] {
         assert_eq!(
             single(&format!("开票日期：{value}"))
@@ -136,6 +175,9 @@ fn date_requires_a_complete_calendar_date_with_consistent_separators() {
         "2024年2-29",
         "2024-02-299",
         "202402291",
+        "2024/02/29/03",
+        "2024年2月29日 25:30:12",
+        "2024-02-29 23:60",
         "订单日期：2024.2.29",
     ] {
         assert_eq!(
@@ -166,6 +208,10 @@ fn negative_currency_and_malformed_amounts_are_not_read_as_positive_totals() {
         "1.23.45",
         "1.234",
         "12.30%",
+        "12.30万元",
+        "12.30分",
+        "12.30¥34.00",
+        "12.30，45",
         "--1234.56",
         "¥-¥1234.56",
         "税额：1234.56",

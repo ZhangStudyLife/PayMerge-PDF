@@ -99,16 +99,29 @@ impl Line<'_> {
         {
             return true;
         }
-        before.ends_with('原')
+        ["原", "原始", "对应", "红冲"]
+            .iter()
+            .any(|s| before.ends_with(s))
             || ["备注", "蓝字", "原票", "原发票", "正数发票", "被冲红"]
                 .iter()
                 .any(|label| before.contains(label))
     }
 
-    fn field(&self, start: usize, label: &str, next: Option<&Line<'_>>) -> String {
+    fn field(&self, start: usize, label: &str, next: Option<&Line<'_>>) -> Option<String> {
         let mut end = start + label.chars().count();
-        if label == "发票号" && self.glyphs.get(end).is_some_and(|g| g.ch == '码') {
-            end += 1;
+        let suffix = match label {
+            "发票号" => "码",
+            "小写" | "大写" => "金额",
+            _ => "",
+        };
+        let length = suffix.chars().count();
+        if self.glyphs[end..]
+            .iter()
+            .take(length)
+            .map(|g| g.ch)
+            .eq(suffix.chars())
+        {
+            end += length;
         }
         while self
             .glyphs
@@ -118,20 +131,13 @@ impl Line<'_> {
             end += 1;
         }
         let height = self.glyphs[start].height.max(1.0);
-        let cell = |glyphs: &[Glyph]| {
-            let count = glyphs
-                .windows(2)
-                .position(|g| g[1].x - g[0].x - g[0].width > height * 1.5)
-                .map_or(glyphs.len(), |i| i + 1);
-            glyphs[..count].iter().map(|g| g.ch).collect::<String>()
-        };
-        let direct = cell(&self.glyphs[end..]);
+        let direct = cell(&self.glyphs[end..], height, true)?;
         // Read below only for an empty cell or a row of column headings.
         if !matches!(
             direct.trim_end_matches(':'),
             "" | "开票日期" | "发票号码" | "发票代码" | "校验码" | "价税合计"
         ) {
-            return direct;
+            return Some(direct);
         }
         if let Some(next) = next
             && next.y - self.y <= height * 2.2
@@ -144,10 +150,10 @@ impl Line<'_> {
                 && (index == 0
                     || first.x - next.glyphs[index - 1].x - next.glyphs[index - 1].width > height)
             {
-                return cell(&next.glyphs[index..]);
+                return cell(&next.glyphs[index..], height, false);
             }
         }
-        String::new()
+        None
     }
 
     fn name_after(&self, index: usize, count: usize) -> String {
@@ -164,21 +170,65 @@ impl Line<'_> {
     }
 }
 
+fn cell(glyphs: &[Glyph], height: f32, inline: bool) -> Option<String> {
+    let mut value = String::new();
+    for (i, glyph) in glyphs.iter().enumerate() {
+        if i > 0 {
+            let previous = &glyphs[i - 1];
+            let digits = previous.ch.is_ascii_digit() && glyph.ch.is_ascii_digit();
+            // Interleaving two overprinted 8-digit numbers by x can produce
+            // a plausible 16-digit number that was never printed.
+            if digits && glyph.x - previous.x < previous.width * 0.5 {
+                return None;
+            }
+            if glyph.x - previous.x - previous.width > height * 1.5
+                && !matches!(value.as_str(), "¥" | "-" | "¥-" | "-¥" | "人民币")
+            {
+                if inline && digits {
+                    return None;
+                }
+                break;
+            }
+        }
+        value.push(glyph.ch);
+    }
+    Some(value)
+}
+
 fn digits(text: &str) -> (&str, &str) {
     text.split_at(text.bytes().take_while(u8::is_ascii_digit).count())
 }
 
 fn numeric_suffix(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '%' | '_' | 'Ａ'..='Ｚ' | 'ａ'..='ｚ')
+    c.is_ascii_alphanumeric()
+        || matches!(c, '.' | '-' | '%' | '¥' | '_' | 'Ａ'..='Ｚ' | 'ａ'..='ｚ')
 }
 
 fn number(text: &str) -> Option<(String, &str)> {
+    let text = ["№", "No.", "NO."]
+        .iter()
+        .find_map(|prefix| text.strip_prefix(prefix))
+        .unwrap_or(text);
     let (number, rest) = digits(text);
     ((8..=20).contains(&number.len()) && !rest.starts_with(numeric_suffix))
         .then(|| (number.to_owned(), rest))
 }
 
+// PDF glyph filtering also removes the space before an optional HH:MM[:SS].
+fn before_clock(text: &str) -> Option<&str> {
+    let (head, rest) = text.split_once(':')?;
+    let (date, hour) = head.split_at_checked(head.len().checked_sub(2)?)?;
+    let (minute, second) = rest.split_once(':').unwrap_or((rest, "00"));
+    let valid = |part: &str, limit: u8| {
+        part.len() == 2
+            && part.bytes().all(|b| b.is_ascii_digit())
+            && part.parse::<u8>().is_ok_and(|n| n < limit)
+    };
+    (valid(hour, 24) && valid(minute, 60) && valid(second, 60)).then_some(date)
+}
+
 fn date(text: &str) -> Option<(String, &str)> {
+    let text = before_clock(text).unwrap_or(text);
     let (first, rest) = digits(text);
     let (year, month, day, rest) = match first.len() {
         8 => (&first[..4], &first[4..6], &first[6..], rest),
@@ -242,7 +292,10 @@ fn amount(text: &str) -> Option<(Money, &str)> {
         return None;
     }
     let (fraction, rest) = digits(fraction);
-    if fraction.len() != 2 || rest.starts_with(numeric_suffix) {
+    if fraction.len() != 2
+        || rest.starts_with(numeric_suffix)
+        || rest.starts_with(['角', '分', '万', '亿', '萬', '億'])
+    {
         return None;
     }
     let value = Money::parse(&text[..text.len() - rest.len()])?;
@@ -265,9 +318,20 @@ fn labelled<T>(
                     continue;
                 }
                 found = true;
-                let field = row.field(start, label, rows.get(row_index + 1));
+                let Some(field) = row.field(start, label, rows.get(row_index + 1)) else {
+                    continue;
+                };
+                let initial = values.len();
                 let mut text = field.as_str();
-                while let Some((value, rest)) = parse(text) {
+                loop {
+                    let Some((value, rest)) = parse(text) else {
+                        // Reject a truncated list such as "12345678/123".
+                        if text.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '-' | '¥'))
+                        {
+                            values.truncate(initial);
+                        }
+                        break;
+                    };
                     values.push(value);
                     let Some(next) = rest.strip_prefix([',', '、', '/', '|', ';', '；']) else {
                         break;
