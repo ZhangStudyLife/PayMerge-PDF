@@ -210,7 +210,7 @@ impl Updates {
                     } else if self.available.is_some() {
                         download = ui
                             .add_enabled(
-                                !self.downloading,
+                                !self.checking && !self.downloading,
                                 egui::Button::new(RichText::new("下载更新").color(Color32::WHITE))
                                     .fill(ACCENT),
                             )
