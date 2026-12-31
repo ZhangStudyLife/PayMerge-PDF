@@ -178,6 +178,16 @@ def check_cli(exe, root):
         assert payment["duplicate"] and payment["total"] is None
     check_scan(call, root, invoice)
     assert call(merge, 2)["error"]["code"] == "invalid_arguments"
+    assert call(merge + ["--output", "--overwrite"], 2)["error"]["code"] == "invalid_arguments"
+    assert not (root / "--overwrite").exists()
+    empty_dir = ["--output-dir", "", "--name", "测试", "--student-id", "0001"]
+    assert call(merge + empty_dir, 2)["error"]["code"] == "invalid_arguments"
+    keep = root / "keep.txt"
+    keep.write_bytes(b"preserve")
+    (root / "folder.pdf").mkdir()
+    for target in ["keep.txt", "folder.pdf", "missing/file.pdf"]:
+        assert call(merge + ["--output", target, "--overwrite"], 1)["error"]["code"] == "invalid_output"
+    assert keep.read_bytes() == b"preserve"
     named = ["--output-dir", ".", "--name", "张三", "--student-id", "00260001"]
     merged = call(merge + named)
     output = root / "张三_00260001_12.30_1234.pdf"

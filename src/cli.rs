@@ -129,13 +129,33 @@ fn execute(args: &[OsString]) -> Result<(), CliError> {
             opts.free.join(" ")
         )));
     }
-    let invoice = PathBuf::from(opts.opt_str("invoice").unwrap());
+    // getopts accepts the next flag as the value of a preceding option. In
+    // particular, "--output --overwrite" used to create a file named "--overwrite".
+    let validate_path = |option: &str, value: &str| {
+        if value.trim().is_empty()
+            || value
+                .strip_prefix("--")
+                .is_some_and(|arg| opts.opt_defined(arg))
+        {
+            Err(CliError::usage(format!("请为 --{option} 提供路径")))
+        } else {
+            Ok(())
+        }
+    };
+    let invoice = opts.opt_str("invoice").unwrap();
+    validate_path("invoice", &invoice)?;
+    let invoice = PathBuf::from(invoice);
     let read_invoice = || {
         extract_with_ocr(&invoice, !opts.opt_present("no-ocr"))
             .map_err(|e| CliError::new("invoice_read_failed", e))
     };
     let purchases = opts.opt_strs("purchase");
     let payments = opts.opt_strs("payment");
+    for (option, paths) in [("purchase", &purchases), ("payment", &payments)] {
+        for path in paths {
+            validate_path(option, path)?;
+        }
+    }
     if command == "inspect" {
         let with_records = !purchases.is_empty() || !payments.is_empty();
         if with_records && opts.opt_present("no-ocr") {
@@ -160,13 +180,26 @@ fn execute(args: &[OsString]) -> Result<(), CliError> {
         ));
     }
     let output_file = opts.opt_str("output");
+    let output_dir = opts.opt_str("output-dir");
+    if let Some(file) = &output_file {
+        validate_path("output", file)?;
+        if !Path::new(file)
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+        {
+            return Err(CliError::new("invalid_output", "输出文件须以 .pdf 结尾"));
+        }
+    }
+    if let Some(dir) = &output_dir {
+        validate_path("output-dir", dir)?;
+    }
     if opts.opt_present("student-id") && opts.opt_present("group") {
         return Err(CliError::usage(
             "--student-id 与旧参数 --group 只能指定一个",
         ));
     }
     let named_dir = match (
-        opts.opt_str("output-dir"),
+        output_dir,
         opts.opt_str("name"),
         opts.opt_str("student-id").or_else(|| opts.opt_str("group")),
     ) {
@@ -180,6 +213,8 @@ fn execute(args: &[OsString]) -> Result<(), CliError> {
             ));
         }
     };
+    let _input =
+        crate::hold_invoice(&invoice).map_err(|e| CliError::new("invoice_read_failed", e))?;
     let data = read_invoice()?;
     let mut review = Review::from_invoice(&data);
     if let Some(number) = opts.opt_str("number") {
@@ -199,6 +234,12 @@ fn execute(args: &[OsString]) -> Result<(), CliError> {
         PathBuf::from(output_file.unwrap())
     };
     let output = std::path::absolute(output).map_err(|e| CliError::new("invalid_output", e))?;
+    if output.is_dir() || !output.parent().is_some_and(Path::is_dir) {
+        return Err(CliError::new(
+            "invalid_output",
+            "输出目录不存在或目标不是文件",
+        ));
+    }
     let overwrite = opts.opt_present("overwrite");
     if !overwrite && output.is_file() {
         return Err(CliError::new(
