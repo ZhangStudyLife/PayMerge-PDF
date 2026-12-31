@@ -12,10 +12,6 @@ allow = [
     "Unicode-3.0",
     "Zlib",
 ]
-exceptions = [
-    # The Mozilla root certificate data has its own redistribution license.
-    { crate = "webpki-roots@1.0.12", allow = ["CDLA-Permissive-2.0"] },
-]
 
 [bans]
 multiple-versions = "warn"
