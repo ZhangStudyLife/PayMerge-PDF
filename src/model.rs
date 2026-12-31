@@ -8,42 +8,65 @@ pub struct Money(pub i64);
 
 impl Money {
     pub fn parse(input: &str) -> Option<Self> {
-        let text: String = input
-            .chars()
-            .filter_map(|c| match c {
-                '０'..='９' => char::from_u32(c as u32 - '０' as u32 + '0' as u32),
-                '．' => Some('.'),
-                '，' | ',' | '¥' | '￥' => None,
-                c if c.is_whitespace() => None,
-                c => Some(c),
-            })
-            .collect();
-        let (negative, text) = match text.strip_prefix('-') {
-            Some(rest) => (true, rest),
-            None => (false, text.as_str()),
+        let mut text = input.trim();
+        let sign = ['-', '－', '−'];
+        let currency = ['¥', '￥'];
+        let negative = if let Some(rest) = text.strip_prefix(sign) {
+            let rest = rest.trim_start();
+            text = rest.strip_prefix(currency).unwrap_or(rest).trim_start();
+            true
+        } else {
+            text = text.strip_prefix(currency).unwrap_or(text).trim_start();
+            if let Some(rest) = text.strip_prefix(sign) {
+                text = rest.trim_start();
+                true
+            } else {
+                false
+            }
         };
-        let mut parts = text.split('.');
-        let whole = parts.next()?;
-        let fraction = parts.next().unwrap_or("");
-        if whole.is_empty()
-            || !whole.bytes().all(|b| b.is_ascii_digit())
-            || fraction.len() > 2
-            || !fraction.bytes().all(|b| b.is_ascii_digit())
-            || parts.next().is_some()
-        {
+        // Validate each thousands group before removing separators. Never join two amounts.
+        let mut value = 0_i64;
+        let mut grouped = false;
+        let mut whole_digits = 0;
+        let mut decimals = None;
+        for ch in text.chars() {
+            let digit = match ch {
+                '0'..='9' => ch as i64 - '0' as i64,
+                '０'..='９' => ch as i64 - '０' as i64,
+                ',' | '，' if decimals.is_none() => {
+                    if !(1..=3).contains(&whole_digits) || (grouped && whole_digits != 3) {
+                        return None;
+                    }
+                    grouped = true;
+                    whole_digits = 0;
+                    continue;
+                }
+                '.' | '．' if decimals.is_none() => {
+                    decimals = Some(0);
+                    continue;
+                }
+                _ => return None,
+            };
+            if let Some(count) = &mut decimals {
+                if *count == 2 {
+                    return None;
+                }
+                *count += 1;
+            } else {
+                whole_digits += 1;
+            }
+            value = value
+                .checked_mul(10)?
+                .checked_add(if negative { -digit } else { digit })?;
+        }
+        if whole_digits == 0 || (grouped && whole_digits != 3) || decimals == Some(0) {
             return None;
         }
-        let cents = match fraction.len() {
-            0 => 0,
-            1 => fraction.parse::<i64>().ok()? * 10,
-            _ => fraction.parse::<i64>().ok()?,
-        };
-        let total = whole
-            .parse::<i64>()
-            .ok()?
-            .checked_mul(100)?
-            .checked_add(cents)?;
-        Some(Self(if negative { -total } else { total }))
+        Some(Self(value.checked_mul(match decimals {
+            None => 100,
+            Some(1) => 10,
+            _ => 1,
+        })?))
     }
 
     pub fn filename_value(self) -> String {

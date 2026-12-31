@@ -64,6 +64,37 @@ fn money_is_exact_and_formats_existing_names() {
 }
 
 #[test]
+fn money_validates_grouping_signs_and_cent_boundaries() {
+    for text in [
+        " －￥１，２３４．５ ",
+        "¥ −1,234.50",
+        "-1234.5",
+        "- ¥ 1234.50",
+    ] {
+        assert_eq!(Money::parse(text), Some(Money(-123450)), "{text}");
+    }
+    for text in [
+        "1,2.30",
+        "1234,567",
+        ",1",
+        "12,",
+        "1.2,3",
+        "1¥2",
+        "¥￥2",
+        "1 2",
+        "-¥-1",
+        "12.",
+        "92233720368547758.08",
+        "-92233720368547758.09",
+    ] {
+        assert_eq!(Money::parse(text), None, "{text}");
+    }
+    for value in [i64::MIN, -1, 0, 1, i64::MAX] {
+        assert_eq!(Money::parse(&Money(value).to_string()), Some(Money(value)));
+    }
+}
+
+#[test]
 fn fields_follow_geometry_instead_of_content_stream_order() {
     let mut p = page(&[
         ("发 票 号 码：", 250.0, 20.0),
