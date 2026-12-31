@@ -217,25 +217,51 @@ impl Engine {
                     });
                 }
             }
-            // Punctuation boxes are much shorter than digits, even within one OCR line.
-            for glyph in &mut glyphs[first..] {
-                glyph.y = baseline;
-            }
-        }
-        // The Chinese recognizer often reports a decimal point as a middle dot.
-        // Only change punctuation between two digits, never synthesize digits.
-        for i in 1..glyphs.len().saturating_sub(1) {
-            if glyphs[i].ch == '·' {
-                let digit = |c: char| super::normalized(c).is_ascii_digit();
-                if digit(glyphs[i - 1].ch) && digit(glyphs[i + 1].ch) {
-                    glyphs[i].ch = '.';
-                } else if matches!(glyphs[i - 1].ch, '称' | '码' | '号' | '期' | '写' | '）')
-                {
-                    glyphs[i].ch = ':';
-                }
-            }
+            normalize_line(&mut glyphs[first..], baseline);
         }
         Ok(PageText { glyphs })
+    }
+}
+
+// Confine OCR punctuation corrections to one line. Never insert a missing
+// digit or decimal separator, or reinterpret the PDF's own text layer.
+fn normalize_line(glyphs: &mut [Glyph], baseline: f32) {
+    for g in glyphs.iter_mut() {
+        g.y = baseline;
+        g.ch = super::normalized(g.ch);
+    }
+    for i in 0..glyphs.len() {
+        let previous = i.checked_sub(1).map(|j| glyphs[j].ch);
+        let after = &glyphs[i + 1..];
+        let next = after.first().map(|g| g.ch);
+        let ch = glyphs[i].ch;
+        if matches!(ch, '·' | '.' | ',' | '、')
+            && matches!(
+                previous,
+                Some('称' | '码' | '号' | '期' | '写' | '额' | ')')
+            )
+        {
+            glyphs[i].ch = ':';
+        } else if matches!(ch, '一' | '—' | '–')
+            && glyphs[i].width > glyphs[i].height
+            && (previous == Some('¥') || next == Some('¥'))
+        {
+            glyphs[i].ch = '-';
+        } else if matches!(ch, 'Y' | 'Ｙ')
+            && next.is_some_and(|c| c.is_ascii_digit())
+            && matches!(previous, None | Some(':' | ')' | '-'))
+        {
+            glyphs[i].ch = '¥';
+        } else if matches!(ch, '·' | ',' | '、')
+            && previous.is_some_and(|c| c.is_ascii_digit())
+            && after.len() >= 2
+            && after[..2].iter().all(|g| g.ch.is_ascii_digit())
+            && after
+                .get(2)
+                .is_none_or(|g| matches!(g.ch, '元' | '(' | ')'))
+        {
+            glyphs[i].ch = '.';
+        }
     }
 }
 
@@ -288,4 +314,37 @@ fn render(page: &PdfPage<'_>, rotation: Rotation, long_side: i32) -> Result<Gray
         )?;
     }
     Ok(pixels)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ocr_repairs_only_local_punctuation_without_inventing_missing_cents() {
+        for (original, expected) in [
+            ("发票号码．００００１２３４", "发票号码:00001234"),
+            ("开票日期，2026年01月01日", "开票日期:2026年01月01日"),
+            ("销售方名称、测试公司", "销售方名称:测试公司"),
+            ("￥１，２３４，５０", "¥1,234.50"),
+            ("一￥12·34", "-¥12.34"),
+            ("Y71.81", "¥71.81"),
+            ("￥1234", "¥1234"),
+            ("￥1,23.45", "¥1,23.45"),
+            ("￥7，16生45", "¥7,16生45"),
+        ] {
+            let mut glyphs = original
+                .chars()
+                .map(|ch| Glyph {
+                    ch,
+                    x: 0.0,
+                    y: 0.0,
+                    width: 8.0,
+                    height: if ch == '一' { 2.0 } else { 9.0 },
+                })
+                .collect::<Vec<_>>();
+            normalize_line(&mut glyphs, 12.0);
+            assert_eq!(glyphs.iter().map(|g| g.ch).collect::<String>(), expected);
+        }
+    }
 }
