@@ -117,6 +117,8 @@ struct App {
     data_dir: PathBuf,
     notices: Option<view::Notices>,
     config: Config,
+    // Recheck the actual destination on export, not on every paint of a network folder.
+    output_hint: std::cell::OnceCell<Option<PathBuf>>,
     draft: Config,
     draft_output: String,
     settings: Option<SettingsMode>,
@@ -199,6 +201,7 @@ impl App {
             data_dir,
             notices: None,
             config,
+            output_hint: std::cell::OnceCell::new(),
             pdf: None,
             purchases: Vec::new(),
             payments: Vec::new(),
@@ -224,6 +227,7 @@ impl App {
     }
 
     fn clear(&mut self) {
+        self.output_hint.take();
         self.record_check = None;
         self.pdf = None;
         self.purchases.clear();
@@ -253,10 +257,26 @@ impl App {
                 self.set_pdf(path);
             } else if ["jpg", "jpeg", "png"].contains(&extension.as_str()) {
                 let name = path.file_stem().unwrap_or_default().to_string_lossy();
-                if name.contains("支付记录") {
+                let payment = [
+                    "支付记录",
+                    "支付凭证",
+                    "付款记录",
+                    "付款凭证",
+                    "支付详情",
+                    "付款详情",
+                    "账单详情",
+                    "交易详情",
+                    "支付成功",
+                    "支付截图",
+                ]
+                .iter()
+                .any(|label| name.contains(label));
+                let purchase = ["购买记录", "订单详情", "订单记录", "购买截图", "订单截图"]
+                    .iter()
+                    .any(|label| name.contains(label));
+                if payment && !purchase {
                     self.payments.push(path);
-                } else if name.contains("购买记录") || self.purchases.len() <= self.payments.len()
-                {
+                } else if purchase && !payment || self.purchases.len() <= self.payments.len() {
                     self.purchases.push(path);
                 } else {
                     self.payments.push(path);
@@ -268,6 +288,7 @@ impl App {
     }
 
     fn set_pdf(&mut self, path: PathBuf) {
+        self.output_hint.take();
         self.pdf = Some(path.clone());
         self.data = None;
         self.invoice_digest.clear();
@@ -346,6 +367,7 @@ impl App {
     }
 
     fn output(&mut self) {
+        self.output_hint.take();
         if !self.config.configured() {
             self.open_configuration(SettingsMode::Export);
             return;
@@ -520,6 +542,7 @@ impl App {
             match result {
                 Ok(()) => {
                     self.config = self.draft.clone();
+                    self.output_hint.take();
                     self.settings = None;
                     self.set_status("配置已保存", false);
                     if mode == SettingsMode::Export {
@@ -701,6 +724,26 @@ mod tests {
                 && app.payments.is_empty()
                 && !app.extracting
         );
+    }
+
+    #[test]
+    fn named_screenshots_preserve_group_order_before_balancing_unknowns() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, _, _) = app(directory.path());
+        let paths = [
+            "支付凭证1.png",
+            "账单详情2.JPG",
+            "订单详情1.png",
+            "订单截图2.png",
+            "未命名.png",
+        ]
+        .map(|name| directory.path().join(name));
+        for path in &paths {
+            std::fs::write(path, b"fixture").unwrap();
+        }
+        app.add_files(paths.clone());
+        assert_eq!(app.payments, paths[..2]);
+        assert_eq!(app.purchases, paths[2..]);
     }
 
     #[test]

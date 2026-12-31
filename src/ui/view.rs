@@ -34,7 +34,9 @@ fn material_card(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
 
 fn file_label(ui: &mut egui::Ui, path: &Path) {
     ui.add(egui::Label::new(path.file_name().unwrap_or_default().to_string_lossy()).truncate())
-        .on_hover_text(path.display().to_string());
+        .on_hover_ui(|ui| {
+            ui.label(path.display().to_string());
+        });
 }
 
 fn record_card(ui: &mut egui::Ui, label: &str, files: &mut Vec<PathBuf>, enabled: bool) {
@@ -56,18 +58,29 @@ fn record_card(ui: &mut egui::Ui, label: &str, files: &mut Vec<PathBuf>, enabled
         });
         ui.add_space(8.0);
         let mut remove = None;
-        for (i, path) in files.iter().enumerate() {
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(enabled, egui::Button::new("×").frame(false))
-                    .on_hover_text("移除这张截图")
-                    .clicked()
-                {
-                    remove = Some(i);
+        let row_height = ui
+            .spacing()
+            .interact_size
+            .y
+            .max(ui.text_style_height(&egui::TextStyle::Body));
+        egui::ScrollArea::vertical()
+            .id_salt(label)
+            .max_height(3.0 * row_height + 2.0 * ui.spacing().item_spacing.y)
+            .min_scrolled_height(0.0)
+            .show_rows(ui, row_height, files.len(), |ui, visible| {
+                for i in visible {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(enabled, egui::Button::new("×").frame(false))
+                            .on_hover_text("移除这张截图")
+                            .clicked()
+                        {
+                            remove = Some(i);
+                        }
+                        file_label(ui, &files[i]);
+                    });
                 }
-                file_label(ui, path);
             });
-        }
         if let Some(i) = remove {
             files.remove(i);
         }
@@ -386,9 +399,12 @@ impl App {
                         )
                         .on_hover_text(&self.status);
                     } else if self.config.configured() {
-                        match self.config.output_directory(&self.app_dir) {
-                            Ok(folder) => {
-                                let label = if folder == self.app_dir {
+                        match self
+                            .output_hint
+                            .get_or_init(|| self.config.output_directory(&self.app_dir).ok())
+                        {
+                            Some(folder) => {
+                                let label = if folder == &self.app_dir {
                                     "当前目录".into()
                                 } else {
                                     folder
@@ -400,9 +416,11 @@ impl App {
                                 ui.label(
                                     RichText::new(format!("→ {label}")).size(11.0).color(MUTED),
                                 )
-                                .on_hover_text(folder.display().to_string());
+                                .on_hover_ui(|ui| {
+                                    ui.label(folder.display().to_string());
+                                });
                             }
-                            Err(_) => {
+                            None => {
                                 ui.label(RichText::new("保存位置无效").size(11.0).color(SEAL));
                             }
                         }
