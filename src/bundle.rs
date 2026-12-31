@@ -63,6 +63,18 @@ fn materialize_pdfium(root: &std::path::Path) -> Result<PathBuf> {
     if target.is_file() && crate::update::hash_file(&target)? == EXPECTED.trim() {
         return Ok(directory);
     }
+    // Serialize cold starts and repairs across processes. Windows may refuse
+    // LoadLibrary while a competing instance still has the DLL open for write.
+    let guard = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(directory.join("install.lock"))?;
+    guard.lock()?;
+    if target.is_file() && crate::update::hash_file(&target)? == EXPECTED.trim() {
+        return Ok(directory);
+    }
     let mut temporary = tempfile::NamedTempFile::new_in(&directory)?;
     let mut library = decoder(include_bytes!("../.cache/bundle/pdfium.lzma"))?;
     io::copy(&mut library, &mut temporary)?;
@@ -77,11 +89,11 @@ fn materialize_pdfium(root: &std::path::Path) -> Result<PathBuf> {
     {
         crate::update::copy_program_access(&std::env::current_exe()?, temporary.path())?;
     }
-    // The content-addressed cache can be shared by simultaneous instances.
-    if target.is_file() && crate::update::hash_file(&target)? == EXPECTED.trim() {
-        return Ok(directory);
-    }
-    temporary.persist(&target).map_err(|error| error.error)?;
+    // Close the writable handle before the cache entry becomes visible.
+    temporary
+        .into_temp_path()
+        .persist(&target)
+        .map_err(|error| error.error)?;
     Ok(directory)
 }
 

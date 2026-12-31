@@ -1,4 +1,5 @@
 """Exercise the Windows CLI through the same subprocess pipes an agent uses."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import json
 import os
@@ -108,7 +109,12 @@ def check_cli(exe, root):
     Image.new("RGB", (24, 24), "blue").save(root / "支付 图.jpg")
     merge = ["merge", "--invoice", invoice, "--purchase", "购买 图.png", "--payment", "支付 图.jpg"]
 
-    data = call(["inspect", "--invoice", invoice])
+    # Several agents may encounter the same empty DLL cache simultaneously.
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        reads = list(pool.map(call, [["inspect", "--invoice", invoice]] * 6))
+    data = reads[0]
+    assert all(other == data for other in reads)
+    assert len(list((root / "cache" / "runtime").glob("*/pdfium.dll"))) == 1
     assert data["number"] == {"status": "recognized", "values": "00001234"}
     assert data["amount"] == {"status": "recognized", "values": 1230}
     assert data["has_text"] and data["page_count"] == 2
